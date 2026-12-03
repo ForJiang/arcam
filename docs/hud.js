@@ -248,7 +248,7 @@ window.arcamHud = (function () {
     ctx.restore();
   }
 
-  // ── compositionHints（index.html:1890-1937，11 条全并列）─────────
+  // ── compositionHints（index.html:1890-1937，8 条全并列）──────────
   // SHOTS 从 arcam-core.js import（单一来源；webui 版没有 core，那份自带一份）
 
   // 提示文案走语言表 hints.*（中文列与 Python hud.py composition_hints 的现文案

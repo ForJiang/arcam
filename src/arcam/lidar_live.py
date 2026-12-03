@@ -44,6 +44,7 @@ _META_LEN = struct.Struct('>I')
 _DEPTH_LEN = struct.Struct('>I')
 
 _MAX_META_BYTES = 1 << 16              # meta JSON 上限（宽松，防恶意长度）
+_MAX_DEPTH_PIXELS = 16_777_216         # W*H <= 16MP（64 MiB f32），防恶意元信息 OOM
 _DEPTH_DTYPE = np.dtype('<f4')         # 小端 float32，与 .depth 文件体一致
 
 #: meta 必须给出（非 null）的键：尺寸 + 针孔内参。
@@ -108,6 +109,9 @@ def recv_frame(sock: socket.socket) -> tuple[dict, np.ndarray]:
             or not isinstance(height, int) or isinstance(height, bool)
             or width <= 0 or height <= 0):
         raise ValueError(f'bad W/H in meta: {width!r} x {height!r}')
+    if width * height > _MAX_DEPTH_PIXELS:
+        raise ValueError(
+            f'depth frame too large: {width}x{height} > {_MAX_DEPTH_PIXELS} pixels')
     for key in ('fx', 'fy', 'cx', 'cy'):
         _require_number(meta, key)
 
@@ -216,6 +220,8 @@ def serve(
     host: str = '127.0.0.1',
     out_dir: str | None = None,
     max_frames: int | None = None,
+    *,
+    client_timeout: float | None = 10.0,
 ) -> Iterator[tuple[dict, np.ndarray]]:
     """实时流服务：监听 ``(host, port)``，逐帧 yield ``(meta, depth)``。
 
@@ -250,15 +256,15 @@ def serve(
                 except OSError:
                     return
                 with contextlib.closing(conn):
+                    if client_timeout is not None:
+                        conn.settimeout(client_timeout)
                     while True:
                         if max_frames is not None and saved >= max_frames:
                             return
                         try:
                             meta, depth = recv_frame(conn)
-                        except _StreamEOF:
-                            break                    # 干净 EOF：等下一个客户端
-                        except ValueError:
-                            break                    # 坏帧：丢弃该连接，不挂线程
+                        except (ValueError, TimeoutError, OSError):
+                            break                    # EOF/坏帧/超时：丢弃该连接，不挂线程
                         if out_path is not None:
                             save_depth_file(out_path / f'frame_{saved:06d}.depth', meta, depth)
                         saved += 1

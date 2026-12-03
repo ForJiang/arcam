@@ -7,11 +7,11 @@ rem
 rem 用法：
 rem   双击本文件；或命令行里：
 rem     启动AR取景器.bat          # 默认端口 8765
-rem     启动AR取景器.bat 9000     # 换端口（第二个可选参数）
+rem     启动AR取景器.bat 9000     # 换端口（第一个可选参数）
 rem
 rem 做什么（全程中文提示，失败给人话指引）：
 rem   1. 找 python（py -3 优先，其次 python；只读探测，不碰你的全局 Python）;
-rem   2. 校验端口（第二个可选参数，默认 8765）;
+rem   2. 校验端口（第一个可选参数，默认 8765）;
 rem   3. 建/复用项目根目录里的 .venv（有 uv 用 uv，没有用 venv 模块）;
 rem   4. 装/确认依赖：只装 numpy + pillow，不引入任何第三方 web 框架
 rem      （pypi 离线则检查本机是否已可导入，通就直接继续）;
@@ -52,7 +52,7 @@ if !errorlevel! neq 0 (
 )
 echo [AR取景器] Python：%PY%
 
-rem ---------- 2. 端口（第二个可选参数，默认 8765） ----------
+rem ---------- 2. 端口（第一个可选参数，默认 8765） ----------
 set "PORT=8765"
 if not "%~1"=="" set "PORT=%~1"
 echo %PORT%| findstr /r "^[0-9][0-9]*$" >nul
@@ -103,7 +103,7 @@ if exist "%VENV_PY%" (
 
 rem ---------- 4. 依赖：numpy + pillow（先试 pip，失败退化为本机导入检查） ----------
 echo [AR取景器] 正在确认依赖（numpy / pillow；只装这两个，不引入任何第三方 web 框架）...
-"%VENV_PY%" -m pip install numpy pillow >nul 2>&1
+"%VENV_PY%" -m pip install "numpy>=2.0" "pillow>=11.0" >nul 2>&1
 if errorlevel 1 (
   echo [AR取景器] pip 这条路没走通（本机 pypi 可能离线，或这个 .venv 里没有 pip）——转为本机导入检查...
 )
@@ -111,8 +111,8 @@ if errorlevel 1 (
 if errorlevel 1 (
   echo [AR取景器] 出错：这个 .venv 里既装不上、也没有现成的 numpy / pillow，网页服务的渲染核心就是它们，缺了跑不起来。
   echo             任选其一，弄好后重新双击本脚本：
-  echo               1^) 联网后执行："%VENV_PY%" -m pip install numpy pillow
-  echo               2^) 有 uv 的话：uv pip install --python "%VENV_PY%" numpy pillow
+  echo               1^) 联网后执行："%VENV_PY%" -m pip install "numpy>=2.0" "pillow>=11.0"
+  echo               2^) 有 uv 的话：uv pip install --python "%VENV_PY%" "numpy>=2.0" "pillow>=11.0"
   echo               3^) 删掉 .venv 换一个装好 numpy/pillow 的 Python 再来
   pause
   exit /b 1
@@ -125,7 +125,7 @@ rem 路径上（README「安装」：不 pip install -e 也能 python -m arcam�
 if defined PYTHONPATH (set "PYTHONPATH=%PROJECT_DIR%\src;%PYTHONPATH%") else (set "PYTHONPATH=%PROJECT_DIR%\src")
 
 rem ---------- 6. 端口占用预检（提前给人话，不等服务端崩栈） ----------
-"%VENV_PY%" -c "import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('0.0.0.0', int(sys.argv[1]))); s.close()" %PORT% >nul 2>&1
+"%VENV_PY%" -c "import socket,sys; p=int(sys.argv[1]); c=socket.socket(); busy=c.connect_ex(('127.0.0.1',p))==0; c.close(); s=socket.socket(); not busy and s.bind(('0.0.0.0',p)); s.close(); sys.exit(1 if busy else 0)" %PORT% >nul 2>&1
 if errorlevel 1 (
   echo [AR取景器] 出错：端口 %PORT% 已被别的程序占用，网页服务起不来。任选其一：
   echo               1^) 双击同目录的「停止AR取景器.bat」，把上次没退干净的服务停掉；

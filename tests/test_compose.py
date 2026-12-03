@@ -603,7 +603,8 @@ _COMPOSE_GOLDEN = {
     "az45":            ("1cbb5b41e42f3a83", "08a11c95afc8dabf"),
     "op05":            ("a9d760e475db98ed", "92d78ac0f8784d44"),
     "no_shadow":       ("0b86f455cca1f390", "9bda3aae536e5e43"),
-    "tone":            ("8e23539b0c1a5d47", "4c626e1060e79021"),
+    # tone: 修复 tone.py:247 边缘羽化混色坐标错位后与 _tone_ref_js 逐位对齐（char_layer 不变）
+    "tone":            ("8a8b797599a48e04", "4c626e1060e79021"),
     "free":            ("35e61c9b9ddb88a5", "35b2c7b1e202eb13"),
     "bust":            ("625b59fb59b89e81", "35ad04284f19082a"),
     "16x9":            ("a0d4861d277b346b", "7671643afe685259"),

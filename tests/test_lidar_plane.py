@@ -646,3 +646,28 @@ def test_refine_plane_second_fallback_is_provably_unreachable() -> None:
                                                 0.0, tol, up)
         assert inliers >= 3, pts
         assert math.isfinite(rms) and rms >= 0.0
+
+
+def test_depth_stats_highres_inlier_ratio_uses_strided_denominator() -> None:
+    """高分深度图（>40万像素）depth_stats.inlier_ratio 必须与 _strided_frame 同口径（C-04）。"""
+    hw, hh = 800, 600
+    h_cam, pitch, roll = 1.55, 16.0, 0.0
+    p = math.radians(pitch)
+    cam = Camera(hw, hh, h_cam, 23.0, pitch, roll)
+    fx = focal_px(cam)
+    depth = np.full((hh, hw), np.nan, dtype=np.float32)
+    ys = np.arange(hh // 2 + 20, hh)
+    xs = np.arange(hw)
+    # 用 exact plane equation n_d·p + h = 0: z = h / (cos p * (v-cy)/fy + sin p)
+    cy, fy = hh / 2.0, fx
+    b = (ys[:, None] - cy) / fy
+    denom = math.cos(p) * b + math.sin(p)
+    z_grid = np.where(denom > 0.05, h_cam / denom, np.nan)
+    depth[ys[0]:, :] = z_grid.astype(np.float32)
+
+    frame = LiDARFrame(depth_m=depth, fx=fx, fy=fx, cx=hw / 2.0, cy=cy,
+                       roll_deg=roll, pitch_deg=pitch, height_m=h_cam, source='test')
+    plane = fit_ground_plane(frame)
+    st = depth_stats(frame, plane)
+    assert 0.9 < st.inlier_ratio <= 1.0, f"高分深度图 inlier_ratio 失真: {st.inlier_ratio}"
+    assert 0.35 < st.coverage < 0.55

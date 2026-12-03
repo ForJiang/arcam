@@ -544,6 +544,7 @@ export function lightRegionRect(charW, charH, subj, cam, opts) {
     charScale: o.charScale,
     rotBasis: o.rotBasis,
     sizePct: o.sizePct,
+    freeP: o.freeP,
     edgeBar: o.edgeBar,
     rect: o.rect,
   });

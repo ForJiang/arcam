@@ -310,7 +310,11 @@ def test_cli_video_and_check(tmp_path: Path):
 
 def test_cli_module_entrypoint(tmp_path: Path):
     """python -m arcam --help 走子进程。"""
+    import os
+    env = os.environ.copy()
+    src = str(ROOT / 'src')
+    env['PYTHONPATH'] = os.pathsep.join([src, env['PYTHONPATH']]) if env.get('PYTHONPATH') else src
     proc = subprocess.run([sys.executable, '-m', 'arcam', '--help'],
-                          capture_output=True, text=True, cwd=str(ROOT))
+                          capture_output=True, text=True, cwd=str(ROOT), env=env)
     assert proc.returncode == 0
     assert 'render' in proc.stdout and 'bundle' in proc.stdout

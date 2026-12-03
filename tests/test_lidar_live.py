@@ -481,3 +481,40 @@ def test_serve_out_dir_frames_are_numbered_across_clients(tmp_path: Path):
         assert _wait_for(lambda: len(received) == i + 1), i
     files = sorted(p.name for p in tmp_path.glob('frame_*.depth'))
     assert files == ['frame_000000.depth', 'frame_000001.depth']
+
+
+def test_recv_frame_rejects_oversized_dimensions_before_alloc():
+    """meta W*H > 16MP → 在分配/读 payload 前直接抛 ValueError（C-06）。"""
+    a, b = socket.socketpair()
+    with contextlib.closing(a), contextlib.closing(b):
+        a.settimeout(5.0)
+        meta = _good_meta(0)
+        meta['W'] = 5000
+        meta['H'] = 5000
+        meta_bytes = json.dumps(meta).encode('utf-8')
+        b.sendall(struct.pack('>I', len(meta_bytes)) + meta_bytes)
+        with pytest.raises(ValueError, match='too large'):
+            recv_frame(a)
+
+
+def test_serve_drops_stalled_client_on_timeout_and_accepts_next():
+    """慢客户端不发数据导致超时 → serve 丢弃该连接并继续收下一个客户端（C-06）。"""
+    from arcam import lidar_live
+
+    port = _free_port()
+    received: list[tuple[dict, np.ndarray]] = []
+    frames = lidar_live.serve(port, host=HOST, max_frames=1, client_timeout=0.15)
+    t = threading.Thread(target=lambda: received.extend(frames), daemon=True)
+    t.start()
+
+    stalled = socket.create_connection((HOST, port), timeout=5.0)
+    try:
+        stalled.sendall(b'\x00\x00\x00\x10')        # 半截帧头后卡住不发
+        time.sleep(0.35)                            # 超过 client_timeout=0.15
+        exp_meta, exp_depth = lidar_sim.synth_ground_frame(h=1.55, index=2)
+        with contextlib.closing(socket.create_connection((HOST, port), timeout=5.0)) as good:
+            send_frame(good, exp_meta, exp_depth)
+        assert _wait_for(lambda: len(received) == 1)
+    finally:
+        stalled.close()
+        t.join(timeout=5.0)

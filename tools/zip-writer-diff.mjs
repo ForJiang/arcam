@@ -9,9 +9,10 @@
  * 背景（为什么值得对拍）：素材包（shot.jpg + scene.json + character.png）和
  * 批量 zip 都走这段纯 JS zip writer——它写的是**二进制文件头**（本地头 /
  * 中央目录 / EOCD，CRC32 表驱动），一个字段写错用户端就是「压缩包损坏」，
- * 而单测只能查代码在不在，查不出字节错。Python 侧同一语义由 zipfile 生成
- * （webapp._zip_bytes / CLI cmd_bundle，ZIP_STORED + 1980 固定时间戳 +
- * 0o644 权限位），所以拿 Python zipfile 当基准逐字节比。
+ * 而单测只能查代码在不在，查不出字节错。本对拍脚本拿 Python zipfile 的
+ * ZIP_STORED（与纯 JS zip writer 一致）+ 1980 固定时间戳 + 0o644 权限位当
+ * 基准逐字节比；实际运行时 webapp._zip_bytes / CLI cmd_bundle 使用
+ * ZIP_DEFLATED（同样固定 1980 时间戳，见 README / tests/test_cli.py）。
  *
  * 用法（仓库根目录，需要 node ≥ 18：ESM + Blob + zlib.crc32）：
  *   node tools/zip-writer-diff.mjs                 # 自检：两侧同源 + crc32 + 落盘 JS zip

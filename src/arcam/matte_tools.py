@@ -133,50 +133,31 @@ def _flood_solid(rgba01: np.ndarray, tol: float,
         return None, 0.0                                             # 四角不一致
     lim = tol * 3.0
 
-    # 从四条边框整圈起手（cutout.js:69-72）——不从四角点：那一个像素可能压在角色身上。
-    # ⚠ 栈用动态 list 而非原版的定长 Int32Array(w*h)：JS 的 typed array 越界写入是
-    #   静默丢弃，且被丢的必是「已在栈里的重复条目」（seen 在弹出时才置位，同一像素
-    #   可能被两个邻居各推一次），所以原版不会漏区域；Python 越界会抛 IndexError。
-    #   动态栈把所有重复条目都处理（弹出时 seen 挡掉），最终结果与原版逐像素一致。
-    stack: list[int] = []
-    for x in range(w):
-        stack.append(x)
-        stack.append(x + (h - 1) * w)
-    for y in range(1, h - 1):
-        stack.append(y * w)
-        stack.append(y * w + w - 1)
+    from arcam.matting import _label_components
 
-    seen = np.zeros(w * h, dtype=bool)
-    is_bg = np.zeros(w * h, dtype=bool)
-    # ⚠ seen（走到过）与 isBg（确实是底色）必须是两个数组：泛洪撞到人物边缘时那个
-    #   像素也会被访问到，但它不是底色；混用一个会把人物最外一圈一起抠掉（cutout.js:64-67）。
-    # 逐像素颜色距离预计算（语义不变，避免内层重复索引）。
-    dist = (np.abs(rgb[..., 0] - avg[0]) + np.abs(rgb[..., 1] - avg[1])
-            + np.abs(rgb[..., 2] - avg[2])).ravel()
-    removed = 0
-    while stack:
-        p = stack.pop()
-        if seen[p]:
-            continue
-        seen[p] = True
-        if dist[p] > lim:
-            continue                    # 被挡住了，到此为止，但不算底色
-        is_bg[p] = True
-        removed += 1
-        x = p % w
-        y = p // w
-        if x > 0 and not seen[p - 1]:
-            stack.append(p - 1)
-        if x < w - 1 and not seen[p + 1]:
-            stack.append(p + 1)
-        if y > 0 and not seen[p - w]:
-            stack.append(p - w)
-        if y < h - 1 and not seen[p + w]:
-            stack.append(p + w)
+    # 从四条边框整圈起手，经 4 连通把符合 sum|Δ| <= lim 的底色标记为透明。
+    # 复用 arcam.matting._label_components（游程连通域）替代逐像素 Python 栈，
+    # 数学上精确等价（4 连通边界可达成分之并，不改变阈值与羽化逻辑）。
+    eligible = ((np.abs(rgb[..., 0] - avg[0]) + np.abs(rgb[..., 1] - avg[1])
+                 + np.abs(rgb[..., 2] - avg[2])) <= lim)
+    if (not eligible[0, :].any() and not eligible[-1, :].any()
+            and not eligible[:, 0].any() and not eligible[:, -1].any()):
+        return None, 0.0
+    labels, count = _label_components(eligible, connectivity=4)
+    if not count:
+        return None, 0.0
+    border = np.unique(np.concatenate([
+        labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1],
+    ]))
+    border = border[border > 0]
+    if not border.size:
+        return None, 0.0
+    is_bg = np.isin(labels, border)
+    removed = int(is_bg.sum())
     if not removed:
         return None, 0.0
 
-    a = np.where(is_bg, 0.0, 255.0).reshape(h, w)
+    a = np.where(is_bg, 0.0, 255.0)
     if feather > 0:
         # 盒式均值 + **(s/n)|0 字节截断**（cutout.js:88）——原版写回的是
         # Uint8Array，不截断会让下游 soften 的字节域入口多一分小数。

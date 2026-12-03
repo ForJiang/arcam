@@ -45,9 +45,16 @@ from arcam.geometry import Camera, project
 from arcam.lighting import LightSample, bake_lit, measure_region
 from arcam.lighting import _clamp_region  # clampRegion 钉死语义的唯一实现（见 SPEC §5）
 from arcam.numeric import Rect, js_round
-from arcam.placement import SpritePlacement, Subject, current_placement
+from arcam.placement import (
+    DEFAULT_FREE_P,
+    SpritePlacement,
+    Subject,
+    current_placement,
+)
 from arcam.sprite import _warp_layers, composite_sprite, contact_shadow_layer
 from arcam.tone import tone_matched_layer
+
+_UNSET = object()
 
 if TYPE_CHECKING:                                  # 仅标注期引用：arcam.depth/plane 属
     from arcam.depth import LiDARFrame              # LiDAR 接入层（L1/L2），懒加载，
@@ -105,7 +112,9 @@ def compose_shot(src_rgb01: np.ndarray | None, char_rgba01: np.ndarray | None,
                  sample_light: bool = True,
                  shadow_az: float = 0.0, shadow_opacity: float = 1.0,
                  grain_scale: float = 1.0,
-                 with_char_layer: bool = True) -> ComposedShot:
+                 with_char_layer: bool = True,
+                 free_p: tuple[float, float] = DEFAULT_FREE_P,
+                 env: CameraEnv | None = None) -> ComposedShot:
     """composeShot 六步（index.html:3673-3701）。
 
     ① ``R = frameRect(frame_key)``
@@ -151,9 +160,9 @@ def compose_shot(src_rgb01: np.ndarray | None, char_rgba01: np.ndarray | None,
     Returns:
         ComposedShot（``env`` 字段带回本遍实际用到的 CameraEnv，诊断用）。
     """
-    env = None
-    if depth is not None or env_overrides:
-        env = _lidar_env(depth) if depth is not None else None
+    if depth is not None or env_overrides or env is not None:
+        if env is None and depth is not None:
+            env = _lidar_env(depth)
         cam, subj, _notes = _merge_env(cam, subj, env_overrides, env,
                                        depth=depth, mode=mode, shot=shot)
     rect, light_used, shot_rgba, _reuse, layer_full = _engine(
@@ -162,7 +171,8 @@ def compose_shot(src_rgb01: np.ndarray | None, char_rgba01: np.ndarray | None,
         rot_basis=rot_basis, tone=tone, shot=shot, edge_bar=edge_bar,
         depth=depth, shadow=shadow, grain=grain, sample_light=sample_light,
         shadow_az=shadow_az, shadow_opacity=shadow_opacity,
-        grain_scale=grain_scale)
+        grain_scale=grain_scale, free_p=free_p,
+        need_layer=with_char_layer or tone)
     # 立绘层与照片**同一个裁切框**：同一份 frame_key、同一套光，两张图才逐像素对应。
     # with_char_layer=False（video 逐帧/CLI 出图）不出层：char_layer 为 None。
     # 第二遍曾整套重跑 _engine（实测 ≈ 单帧 47%）——但照片路径构建的 layer 就是
@@ -190,7 +200,9 @@ def compose_char_layer(char_rgba01: np.ndarray, subj: Subject, cam: Camera, *,
                        shadow: bool = True, grain: bool = True,
                        sample_light: bool = True,
                        shadow_az: float = 0.0, shadow_opacity: float = 1.0,
-                       grain_scale: float = 1.0
+                       grain_scale: float = 1.0,
+                       free_p: tuple[float, float] = DEFAULT_FREE_P,
+                       env: CameraEnv | None = None
                        ) -> tuple[np.ndarray, Rect]:
     """buildCharCanvas（index.html:3709-3712）：同变换、不铺帧的透明立绘层。
 
@@ -220,9 +232,9 @@ def compose_char_layer(char_rgba01: np.ndarray, subj: Subject, cam: Camera, *,
     Returns:
         ``(rgba_layer_uint8, rect)``，层尺寸与 rect 的取整尺寸一致。
     """
-    env = None
-    if depth is not None or env_overrides:
-        env = _lidar_env(depth) if depth is not None else None
+    if depth is not None or env_overrides or env is not None:
+        if env is None and depth is not None:
+            env = _lidar_env(depth)
         cam, subj, _notes = _merge_env(cam, subj, env_overrides, env,
                                        depth=depth, mode=mode, shot=shot)
     rect, _, layer_rgba, _, _layer = _engine(
@@ -231,7 +243,7 @@ def compose_char_layer(char_rgba01: np.ndarray, subj: Subject, cam: Camera, *,
         rot_basis=rot_basis, tone=False, shot=shot, edge_bar=edge_bar,
         depth=depth, shadow=shadow, grain=grain, sample_light=sample_light,
         shadow_az=shadow_az, shadow_opacity=shadow_opacity,
-        grain_scale=grain_scale)
+        grain_scale=grain_scale, free_p=free_p)
     return layer_rgba, rect
 
 
@@ -245,6 +257,8 @@ def _engine(src_rgb01: np.ndarray | None, char_rgba01: np.ndarray | None,
             sample_light: bool = True,
             shadow_az: float = 0.0, shadow_opacity: float = 1.0,
             grain_scale: float = 1.0,
+            free_p: tuple[float, float] = DEFAULT_FREE_P,
+            need_layer: bool = True,
             drawn: np.ndarray | None = None,
             shadow_layer: np.ndarray | None = None
             ) -> tuple[Rect, LightSample | None, np.ndarray, tuple,
@@ -291,26 +305,22 @@ def _engine(src_rgb01: np.ndarray | None, char_rgba01: np.ndarray | None,
         base = np.asarray(src_rgb01, dtype=np.float64)
         opaque = True
 
-    # ③ 采光：调用方给了就用；否则仅照片路径当场量"正要导出的这一帧"。
-    #    sample_light=False（原版 LIGHT_ON 关，index.html:1133）→ 不采，m 保持
-    #    None，bakeLit 按原版同分支原样返回立绘。
+    # ③ 先算一次落位（④ 共用，避免 _light_region_rect 重算一遍 _placement），
+    #    再量"正要导出的这一帧"采光。
+    c = _placement(char_rgba01, subj, cam, mode=mode, size_pct=size_pct,
+                   char_scale=char_scale, rot_basis=rot_basis, shot=shot,
+                   edge_bar=edge_bar, rect=rect, free_p=free_p)
     m = light
     if m is None and opaque and sample_light:
         region = _light_region_rect(char_rgba01, subj, cam, mode=mode,
                                     size_pct=size_pct, char_scale=char_scale,
                                     rot_basis=rot_basis, shot=shot,
-                                    edge_bar=edge_bar, rect=rect)
+                                    edge_bar=edge_bar, rect=rect,
+                                    free_p=free_p, placement=c)
         m = measure_region(base, region, LIGHT_LEVELS)
 
-    # ④ 画立绘层。原版 draw3DLayer 的做法是"先在帧坐标 (0,0) 上出一张**帧尺寸**
-    #    的 RGBA 层，再 toneMatchedLayer 匹配、最后 drawImage 回帧"；移植侧照这个
-    #    顺序走，所以立绘层的构建与色调匹配都以帧为尺度。
-    c = _placement(char_rgba01, subj, cam, mode=mode, size_pct=size_pct,
-                   char_scale=char_scale, rot_basis=rot_basis, shot=shot,
-                   edge_bar=edge_bar, rect=rect)
-    # E4 遮挡：公告板前方有更近的深度 → 该区立绘 alpha 置 0（LIDAR-SPEC §4③）。
-    # 照片路径与立绘层路径都过这里，所以两条路一样抠。cam 是 effective 渲染相机
-    # （显式 --h/--pitch/--roll 时即显式值，符合 §0「显式优先」）。
+    # ④ 画立绘层：几何 warp 与黑白底反解只在立绘+阴影的紧致联合包围盒上跑，
+    #    4K 画布上避免多幅 ~250MB 全幅 float64 瞬态缓冲，运算逐位相同。
     occ = _occlusion_mask(depth, cam, c)
     rgba = None
     layer = None
@@ -321,10 +331,6 @@ def _engine(src_rgb01: np.ndarray | None, char_rgba01: np.ndarray | None,
             if m is not None:
                 drawn = bake_lit(drawn, m, (js_round(c.w), js_round(c.h)), grain=grain,
                                  grain_scale=grain_scale)
-        # 阴影是"场景"的一部分：自由模式不知道地面在哪，不铺（index.html:3117）；
-        # shadow=False 是显式开关（原版 LIGHT_SHD，index.html:3050 声明 / 3116 门）。
-        # 调用方预建的 shadow_layer 只在门过了之后才可能非 None（门没过 → 置回
-        # None，自由模式/显式关闭绝不铺）
         if mode == 'ground' and shadow:
             if shadow_layer is None:
                 shadow_layer = contact_shadow_layer(char_rgba01, c, ambient,
@@ -333,37 +339,47 @@ def _engine(src_rgb01: np.ndarray | None, char_rgba01: np.ndarray | None,
         else:
             shadow_layer = None
         draw_shadow = shadow_layer is not None
-        kw = dict(shadow=draw_shadow, ambient=ambient, shadow_layer=shadow_layer)
-        black = np.zeros((cam.height, cam.width, 3), dtype=np.float64)
-        white = np.full((cam.height, cam.width, 3), 1.0, dtype=np.float64)
-        # 黑底上 source-over 的结果 = 预乘色；白底再合成一次反解出累加 alpha。
-        # warp 结果只取决于 (源, 摆位, 画布尺寸)、与底无关：两遍共用同一份预
-        # warp 层，第二遍不做第二次 clip+预乘+分块双线性（逐位相同）
         layers = _warp_layers(drawn, c, shadow=draw_shadow, ambient=ambient,
                               shadow_layer=shadow_layer,
                               out_hw=(cam.height, cam.width))
-        on_black = _to_float01(composite_sprite(black, drawn, c, layers=layers, **kw))
-        on_white = _to_float01(composite_sprite(white, drawn, c, layers=layers, **kw))
-        alpha = _alpha_from(on_black, on_white)
-        if occ is not None:
-            # 遮挡区 alpha 归零、RGB 清零：on_black 清零后照片路径该处露出原照片，
-            # 立绘层路径 alpha=0（_unpremultiply 在 alpha≤0 处本就出 0，无半透明残留）
-            alpha = np.where(occ, 0.0, alpha)
-            on_black = np.where(occ[..., None], 0.0, on_black)
-        layer = np.concatenate([_unpremultiply(on_black, alpha), alpha[..., None]],
-                               axis=2)
-        # TONE_ON = !!src：只有照片路径做色调匹配，且 tone 开关打开
-        matched = tone_matched_layer(layer, base) if (tone and opaque) else None
-        if opaque:
-            if matched is not None:
-                base = _over(base, matched)
+        spans = [sp for _w, sp in layers if sp[1] > sp[0] and sp[3] > sp[2]]
+        if spans:
+            uy0 = min(sp[0] for sp in spans)
+            uy1 = max(sp[1] for sp in spans)
+            ux0 = min(sp[2] for sp in spans)
+            ux1 = max(sp[3] for sp in spans)
+            uh, uw = uy1 - uy0, ux1 - ux0
+            shifted = [
+                (w_arr, (sp[0] - uy0, sp[1] - uy0, sp[2] - ux0, sp[3] - ux0))
+                for w_arr, sp in layers if sp[1] > sp[0] and sp[3] > sp[2]
+            ]
+            kw = dict(shadow=draw_shadow, ambient=ambient, shadow_layer=shadow_layer)
+            black_sub = np.zeros((uh, uw, 3), dtype=np.float64)
+            white_sub = np.full((uh, uw, 3), 1.0, dtype=np.float64)
+            on_black_sub = _to_float01(composite_sprite(black_sub, drawn, c, layers=shifted, **kw))
+            on_white_sub = _to_float01(composite_sprite(white_sub, drawn, c, layers=shifted, **kw))
+            alpha_sub = _alpha_from(on_black_sub, on_white_sub)
+            if occ is not None:
+                occ_sub = occ[uy0:uy1, ux0:ux1]
+                alpha_sub = np.where(occ_sub, 0.0, alpha_sub)
+                on_black_sub = np.where(occ_sub[..., None], 0.0, on_black_sub)
+            build_full_layer = (not opaque) or (tone and opaque) or need_layer
+            if build_full_layer:
+                layer = np.zeros((cam.height, cam.width, 4), dtype=np.float64)
+                layer[uy0:uy1, ux0:ux1, :3] = _unpremultiply(on_black_sub, alpha_sub)
+                layer[uy0:uy1, ux0:ux1, 3] = alpha_sub
+            matched = tone_matched_layer(layer, base) if (tone and opaque) else None
+            if opaque:
+                if matched is not None:
+                    base = _over(base, matched)
+                else:
+                    rgba = np.empty((cam.height, cam.width, 4), dtype=np.float64)
+                    rgba[..., :3] = base[..., :3]
+                    rgba[..., 3] = 1.0
+                    sub_dst = rgba[uy0:uy1, ux0:ux1, :3]
+                    rgba[uy0:uy1, ux0:ux1, :3] = sub_dst * (1.0 - alpha_sub[..., None]) + on_black_sub
             else:
-                # 没做色调匹配时直接用预乘色回贴：与"一次 compositing 到底"逐位相同，
-                # 免得反预乘/回乘那一圈的舍入把立绘边缘磨掉一两级
-                base = base * (1.0 - alpha[..., None]) + on_black
-        else:
-            # 立绘层路径（src 为 null）：画布本身就是这张层，TONE_ON 恒 false
-            rgba = matched if matched is not None else layer
+                rgba = matched if matched is not None else layer
     if rgba is None:
         rgba = np.zeros((cam.height, cam.width, 4), dtype=np.float64)
         rgba[..., :3] = base[..., :3]
@@ -487,7 +503,8 @@ def _merge_env(cam: Camera, subj: Subject, overrides: dict | None,
 
 def _placement(char_rgba01, subj, cam, *, mode, size_pct, char_scale,
                rot_basis, shot='全身', edge_bar=0,
-               rect: Rect | None = None) -> SpritePlacement | None:
+               rect: Rect | None = None,
+               free_p: tuple[float, float] = DEFAULT_FREE_P) -> SpritePlacement | None:
     """currentPlacement 的移植侧封装：按模式分派贴地/自由（index.html:2981）。
 
     ``rot_basis`` 两个模式都收（原版 charRot 2930：free 分支同样读 ``S.rotBasis``，
@@ -499,8 +516,9 @@ def _placement(char_rgba01, subj, cam, *, mode, size_pct, char_scale,
     """
     if mode == 'free':
         return current_placement(char_rgba01, subj, cam, mode='free',
-                                 size_pct=size_pct, edge_bar=edge_bar,
-                                 rot_basis=rot_basis, rect=rect)
+                                 size_pct=size_pct, free_p=free_p,
+                                 edge_bar=edge_bar, rot_basis=rot_basis,
+                                 rect=rect)
     return current_placement(char_rgba01, subj, cam, mode='ground',
                              char_scale=char_scale, rot_basis=rot_basis,
                              shot=shot)
@@ -508,7 +526,9 @@ def _placement(char_rgba01, subj, cam, *, mode, size_pct, char_scale,
 
 def _light_region_rect(char_rgba01, subj, cam, *, mode, size_pct, char_scale,
                        rot_basis, shot='全身', edge_bar=0,
-                       rect: Rect | None = None) -> Rect | None:
+                       rect: Rect | None = None,
+                       free_p: tuple[float, float] = DEFAULT_FREE_P,
+                       placement=_UNSET) -> Rect | None:
     """lightRegion + clampRegion（index.html:1254-1260 / 1244-1251）。
 
     返回画布坐标的采样矩形；无立绘（``currentPlacement`` 为 null）时退化成整帧
@@ -519,9 +539,10 @@ def _light_region_rect(char_rgba01, subj, cam, *, mode, size_pct, char_scale,
     ``rect`` 同 :func:`_placement`：自由模式吸附后落位会变，采光框必须跟着吸附
     后的立绘走（原版 lightRegion 读的也是吸附后的 currentPlacement）。
     """
-    c = _placement(char_rgba01, subj, cam, mode=mode, size_pct=size_pct,
-                   char_scale=char_scale, rot_basis=rot_basis, shot=shot,
-                   edge_bar=edge_bar, rect=rect)
+    c = (_placement(char_rgba01, subj, cam, mode=mode, size_pct=size_pct,
+                    char_scale=char_scale, rot_basis=rot_basis, shot=shot,
+                    edge_bar=edge_bar, rect=rect, free_p=free_p)
+         if placement is _UNSET else placement)
     if c is None:
         return Rect(0.0, 0.0, float(cam.width), float(cam.height))
     mx = c.w * 0.35

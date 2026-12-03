@@ -34,6 +34,7 @@ from arcam.hud import (
     grid_paths,
 )
 from arcam.i18n import DEFAULT_LANG, LANGS, TXT, t, table
+from arcam.numeric import js_round
 from arcam.placement import SHOTS, SpritePlacement, Subject
 
 CAM = Camera(1920, 1080, 1.6, 23.0, 12.0, -5.0)
@@ -331,20 +332,32 @@ def test_draw_grid_and_horizon_keep_their_colors():
 
 
 @pytest.mark.parametrize("w,h", [(480, 360), (640, 480), (960, 720), (1280, 720),
-                                 (1920, 1080), (3840, 2160), (320, 240), (800, 600)])
+                                 (1920, 1080), (3840, 2160), (320, 240), (800, 600),
+                                 (475, 475), (700, 1280)])
 def test_hud_scale_matches_js_formula(w: int, h: int) -> None:
-    """hud_scale 必须与两侧 hud.js 的 hudScale 逐值一致（v1.13.0 双实现公式）。
-
-    公式在 Python 与 JS 各写一份（HUD 文字随画布缩放），两边必须同输入同输出：
-     JS: fs = max(11, min(28, round(min(W,H)/38)))，返回 {fs, lh: fs+5,
-          m: round(fs*0.62), stroke: max(2, round(fs/4))}
-     Python: 同式，返回 (fs, fs+5, round(fs*0.62), max(2, round(fs/4)))
-    Node 侧由 tools/ 的对拍脚本验（见 test_webui_static 的静态门禁）；这里先钉
-    Python 侧的值，防止有人只改一边。
-    """
+    """hud_scale 必须与两侧 hud.js 的 hudScale（Math.round = js_round）逐值一致（C-05）。"""
     fs, lh, m, sw = hud_scale(w, h)
-    assert fs == max(11, min(28, round(min(w, h) / 38))), (w, h, fs)
-    assert lh == fs + 5 and m == round(fs * 0.62) and sw == max(2, round(fs / 4))
-    # 常见预览尺寸 640×480 必须仍是 13px（与旧行为一致，常见场景不变）
+    assert fs == max(11, min(28, js_round(min(w, h) / 38.0))), (w, h, fs)
+    assert lh == fs + 5 and m == js_round(fs * 0.62) and sw == max(2, js_round(fs / 4.0))
     if (w, h) == (640, 480):
         assert fs == 13
+    if (w, h) == (475, 475):
+        assert fs == 13
+    if (w, h) == (700, 1280):
+        assert fs == 18 and sw == 5
+
+
+def test_draw_hud_text_draws_amber_hints_and_plate():
+    """draw_hud_text 必须画第 4 行琥珀黄构图提示与半透明圆角暗底（C-05）。"""
+    bright = np.full((480, 640, 3), 230, dtype=np.uint8)
+    tilted = Camera(640, 480, 1.6, 23.0, 45.0, 20.0)
+    out, hints = draw_hud_text(bright, tilted, SUBJ, has_char=True, canvas_size=(640, 480))
+    assert len(hints) >= 1
+    _fs, lh, m, _sw = hud_scale(640, 480)
+    # 读数区下方（第 4 行起）应出现琥珀黄 (255, 213, 79) 像素
+    hint_band = out[m + 3 * lh:m + 5 * lh, :400]
+    amber = ((hint_band[..., 0] > 220) & (hint_band[..., 1] > 180)
+             & (hint_band[..., 1] < 240) & (hint_band[..., 2] < 120))
+    assert int(amber.sum()) > 10, "draw_hud_text 未绘制琥珀黄第 4 行构图提示"
+    # 暗底板应把 (230,230,230) 浅底压暗到 <=145
+    assert int(out[m, m + 120, 0]) < 160, "draw_hud_text 未铺半透明暗底板"

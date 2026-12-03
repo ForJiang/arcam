@@ -26,12 +26,12 @@ case "$PORT" in
     ;;
 esac
 
-# 只看 LISTEN 的进程；-sTCP:LISTEN 在老 lsof 上不灵时退回不过滤 state
+# 只看 LISTEN 的进程（不杀浏览器连到本机服务的 ESTABLISHED 客户端）
 list_pids() {
   local pids
   pids="$(lsof -nP -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null || true)"
   if [ -z "$pids" ]; then
-    pids="$(lsof -nP -ti "tcp:$PORT" 2>/dev/null | grep -E '^[0-9]+$' || true)"
+    pids="$(lsof -nP -iTCP:"$PORT" 2>/dev/null | awk '/\(LISTEN\)/ {print $2}' | sort -u || true)"
   fi
   printf '%s' "$pids"
 }

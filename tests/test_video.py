@@ -818,3 +818,47 @@ def test_cli_video_light_flags_take_effect(tmp_path: Path) -> None:
     fa = np.asarray(Image.open(out_a / "frame_000001.png").convert("RGB")).astype(int)
     fb = np.asarray(Image.open(out_b / "frame_000001.png").convert("RGB")).astype(int)
     assert int((np.abs(fa - fb).sum(2) > 0).sum()) > 0, "--no-grain 没生效"
+
+
+def test_negative_shadow_az_allowed_and_nan_rejected(tmp_path: Path) -> None:
+    """shadow_az 可正可负（C-02 回归钉），仅要求有限数；CLI/轨道/render_track 同口径。"""
+    from arcam.cli import main
+
+    track = PoseTrack(
+        width=160, height=120, fps=4.0, height_m=1.6, feq_mm=23.0,
+        subject_height_m=1.65, char_scale=1.0, size_pct=60.0,
+        mode="ground", frame_key="满幅", shadow_az=-30.0,
+        keys=[
+            PoseKey(t=0.0, distance_m=4.0, shadow_az=-45.0),
+            PoseKey(t=0.25, distance_m=4.0, shadow_az=45.0),
+        ],
+    )
+    tp = tmp_path / "neg_az.json"
+    save_track(track, tp)
+    back = load_track(tp)
+    assert back.shadow_az == -30.0
+    assert back.keys[0].shadow_az == -45.0
+
+    bg = np.full((120, 160, 3), 180, dtype=np.uint8)
+    # 底部有左右不对称轮廓 + c.w >= 14：负/正 shadow_az 才能水平拖向相反一侧
+    char = np.zeros((48, 48, 4), dtype=np.float64)
+    char[4:46, 10:22, :3] = (0.9, 0.2, 0.8)
+    char[4:46, 10:22, 3] = 1.0
+    f_neg = render_track(bg, back, char, tmp_path / "neg", shadow_az=-55.0)[0]
+    f_pos = render_track(bg, back, char, tmp_path / "pos", shadow_az=55.0)[0]
+    a = np.asarray(Image.open(f_neg).convert("RGB")).astype(int)
+    b = np.asarray(Image.open(f_pos).convert("RGB")).astype(int)
+    assert int((np.abs(a - b).sum(2) > 0).sum()) > 5, "负 shadow_az 与正角应产生相反斜影"
+
+    with pytest.raises(ValueError, match="有限数"):
+        render_track(bg, back, char, tmp_path / "nan", shadow_az=float("nan"))
+
+    bg_p = tmp_path / "bg.png"
+    Image.fromarray(bg).save(bg_p)
+    char_p = tmp_path / "char.png"
+    Image.fromarray((char * 255 + 0.5).astype(np.uint8), "RGBA").save(char_p)
+    assert main(["video", str(tp), str(char_p), "-o", str(tmp_path / "cli_neg"),
+                 "--bg", str(bg_p), "--shadow-az", "-30"]) == 0
+    with pytest.raises(SystemExit):
+        main(["video", str(tp), str(char_p), "-o", str(tmp_path / "cli_nan"),
+              "--bg", str(bg_p), "--shadow-az", "nan"])

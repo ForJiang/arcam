@@ -1,7 +1,7 @@
 # FEATURE-SPEC — 与原版网站功能对等契约（v1.2.0 目标）
 
 原版：https://filomenosnyder-stack.github.io/Let-her-step-out-of-the-screen-and-into-your-world/
-（源码 `/Users/jianghaoda/.zcode/workspace/default/oss-teardown/repo/`，index.html 4077 行 +
+（原版纯静态源码快照，index.html 4077 行 +
 cutout.js 837 + mmd.js 1107 + mmd/ 2.8MB；上游 commit `4a9ed04`，一切 file:line 绑定该 SHA）。
 
 本契约冻结**新增功能**的接口与语义。既有 SPEC/LIDAR-SPEC/WEB-SPEC/SITE-SPEC 全部继续
@@ -20,8 +20,8 @@ cutout.js 837 + mmd.js 1107 + mmd/ 2.8MB；上游 commit `4a9ed04`，一切 file
 | A3 | 装图自动三件套 `autoPrepareChar`（index.html:2400-2440） | 已移植：`auto_prepare_char`（含 CLI `arcam prep` 与网页 `/api/prep`） | `arcam/matte_tools.py:389`；`cli.py` prep 子命令；`webapp.py` `/api/prep` | 同上 |
 | A4 | 半身判定（底行整条不透明→不能贴地，index.html:2365-2368） | 已移植：`PreparedChar.half_body`（h−2 行 >30% 口径） | `arcam/matte_tools.py:354,389` | 同上 |
 | A5 | HUD 六件套 `drawFrame/drawGrid/drawHorizon/drawFigure/hud`（index.html:1746-1972） | 已移植：`frame_overlay`/`grid_paths`/`draw_grid`/`draw_horizon`/`draw_figure`/`draw_hud_text`；CLI `--overlay` 可出图 | `arcam/hud.py`（496 行）；`tests/test_hud.py`；`cli.py:471,560` | `arcam/hud.py` |
-| A6 | 构图体检 11 条 `compositionHints`（index.html:1890-1937） | 已移植：`composition_hints`（11 条全并列，hints.* 进语言表） | `arcam/hud.py:396`；`i18n.py` `hints.*` | 同上 |
-| A7 | 中英语言表 `TXT`+`t()`（index.html:600-830, 4047-4065） | 已移植：`TXT` 343 条单一来源，两侧 `i18n.js` 逐条一致 | `arcam/i18n.py`；`tests/test_webui_static.py` | `arcam/i18n.py` |
+| A6 | 构图体检 8 条 `compositionHints`（index.html:1890-1937） | 已移植：`composition_hints`（8 条全并列，hints.* 进语言表） | `arcam/hud.py:396`；`i18n.py` `hints.*` | 同上 |
+| A7 | 中英语言表 `TXT`+`t()`（index.html:600-830, 4047-4065） | 已移植：`TXT` 339 条单一来源，两侧 `i18n.js` 逐条一致 | `arcam/i18n.py`；`tests/test_webui_static.py` | `arcam/i18n.py` |
 | B1 | 摄像头 `start()`（index.html:3899-3961） | 已移植：网页两侧 `live.js` `start()` | `webui/live.js`、`docs/live.js` | webui + docs |
 | B2 | 陀螺仪 `onOrient`（index.html:1059-1100） | 已移植：`live.js` `onOrient`（平滑 + screen.orientation 补偿） | 同上 | webui + docs |
 | B3 | 拍照快门 + `resumeCam` 三时机（index.html:3469-3493, 3985-3993） | 已移植：快门按钮 + visibilitychange/focus/pageshow | 两侧 `live.js`（resumeCam）；`index.html` `btn-shot`（webui:158 / docs:163） | webui + docs |
@@ -144,7 +144,7 @@ def composition_hints(cam, placement, *, canvas_size) -> list[str]
 - **drawFigure**（1839-1876）：关节比例 TOP/HEAD/CHIN/NECK/SHLD/WAIST/HIP/KNEE/
   ANKLE/SOLE 逐字；SW=0.105Hp、HW=0.072Hp、FW=0.048Hp；骨色 B=.95/L=.75
   `rgb(255,212,121)`；头椭圆 rx=ry*0.72；足底圆点 `rgb(120,255,180,.95)` r=7。
-- **compositionHints**（1890-1937，11 条，全部并列无优先级）：
+- **compositionHints**（1890-1937，8 条，全部并列无优先级）：
   地平线位置 hr=hv/H∈[0.42,0.58]；pitch>40 压扁；pitch<−35 拉长；整块出画（早退）；
   三分线 near>0.11；fill>0.92 顶满；fill<0.10 偏小；cover≥0.95 且 ground 且
   cutV<hv−H*0.03 浮空。**删掉的 4 条（反解身高/眼高差）不许复活**（1939-1955 有据）。
@@ -162,7 +162,7 @@ def t(key: str, *args, lang: str = DEFAULT_LANG) -> str   # {0} {1} 占位符
 def table() -> dict[str, tuple[str, str]]                 # 全表（测试覆盖率用）
 ```
 - 表 = 原版 `TXT`（index.html:600-830）**逐条搬运**（实测 160 条，一条不落）
-  + webui/CLI 两侧新增键（当前共 **343 条**：160 + 183）；数组形式
+  + webui/CLI 两侧新增键（当前共 **339 条**：160 + 179）；数组形式
   [中文, English]；缺 key → 返回裸 key（原版行为，不静默漏翻）。
 - `t()` 的 `{0}` 替换用 str.format 语义等价手写（不许引异常）。
 - 数字与单位（1.60m / 23mm）不翻——表里就不含它们。

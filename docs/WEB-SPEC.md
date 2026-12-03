@@ -47,13 +47,15 @@ def main(argv: list[str] | None = None) -> int      # 'arcam web' 子命令入�
 - 预览渲染按 `scale` 降采样（长边 ≤1280），保证 <1s；`export` 永远全尺寸。
 - LiDAR 上传的深度帧常驻服务端内存（inspect 后 render 复用），`scale` 只影响照片。
 - 线程模型：`ThreadingHTTPServer`；渲染锁（`threading.Lock`）防并发抢 numpy。
+- 跨源防护：`POST /api/*` 带外源 `Origin` 头拒绝 `403 {ok:false,error}`（无 `Origin` 或本机回环 / 同宿主放行）。
 
 ## 2. params schema（与 CLI 摆放参数逐字同名）
 
 ```json
 {"x":0.0,"d":4.0,"h":1.6,"hp":1.65,"feq":23.0,"pitch":0.0,"roll":0.0,
  "shot":"全身","char_scale":1.0,"frame":"满幅","rot_basis":"world",
- "mode":"ground","size_pct":60.0,"edge_bar":0,"tone":false,
+ "mode":"ground","size_pct":60.0,"edge_bar":0,
+ "free_u":0.5,"free_v":0.6,"tone":false,
  "light":true,"grain":true,"shadow":true,
  "shadow_az":0.0,"shadow_opacity":1.0,"grain_scale":1.0,
  "depth_uploaded":false,"base_only":false}
@@ -97,7 +99,7 @@ v1.3.0、阴影方位/浓度 v1.6.0、颗粒强度 v1.9.0，缺省值都取「�
   pip+离线兜底）；`start` 打开浏览器由 `--open` 负责；`chcp 65001` 保证中文不乱码。
 - 两个脚本必须**幂等**（重复双击不坏）、把 `.venv` 放项目根、不碰用户全局环境。
 - 附带 `停止AR取景器.command` / `停止AR取景器.bat`（可选）：杀掉占用端口的进程
-  （lsof/netstat），不会用就跳过——此项为可选级。换端口用启动器的**第二个可选
+  （lsof/netstat），不会用就跳过——此项为可选级。换端口用启动器的**第一个可选
   参数**（`./启动AR取景器.command 9000`）。
 
 ## 5. 测试门禁

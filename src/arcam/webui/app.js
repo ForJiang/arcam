@@ -30,7 +30,8 @@ function T(key, fallback) {
 var S_DEFAULTS = {
   x: 0, d: 4, h: 1.6, hp: 1.65, feq: 23, pitch: 0, roll: 0,
   shot: '全身', char_scale: 1.0, frame: '满幅', rot_basis: 'world',
-  mode: 'ground', size_pct: 60, edge_bar: 0, tone: false,
+  mode: 'ground', size_pct: 60, edge_bar: 0,
+  free_u: 0.5, free_v: 0.6, tone: false,
   // 光影三开关（v1.3.0）：三项都直接改变出图。v1.9.0 起网页版同样真烘
   // 环境光/颗粒（docs/arcam-lighting.js 移植 bakeLit，本地版走 webapp →
   // compose 的同一条门），不再有「只叠阴影」的版本差。
@@ -48,6 +49,7 @@ var RANGES = {
 };
 
 var DEBOUNCE_MS = 300;        // WEB-SPEC §3：任何参数改动 300ms 防抖自动重渲
+var ORIENT_THROTTLE_MS = 150; // 实时相机陀螺仪 150ms 节流渲染（防防抖饥饿）
 var PREVIEW_LONG_EDGE = 1280; // 后端预览承诺长边 ≤1280 保证 <1s（export 仍全尺寸）
 
 // 拖拽区标签（状态条拼接用）：走语言表 upload.* —— HTML 侧 dz.* 那几条已是
@@ -72,7 +74,9 @@ var state = {
                            // 贴图」要 drawImage 它——CanvasImageSource 不收 File
   photoW: 0, photoH: 0,
   renderSeq: 0,            // 序号哨兵：丢弃过期的异步渲染响应，防旧图盖新图
-  renderTimer: 0
+  renderTimer: 0,
+  orientTimer: 0,
+  lastOrientRender: 0
 };
 
 /* ================= 2. 小工具 ================= */
@@ -305,6 +309,25 @@ function mergeEnv(env3, frame) {
 function scheduleRender() {
   clearTimeout(state.renderTimer);
   state.renderTimer = setTimeout(renderNow, DEBOUNCE_MS);
+}
+
+function scheduleOrientRender() {
+  var now = performance.now();
+  var elapsed = now - state.lastOrientRender;
+  if (elapsed >= ORIENT_THROTTLE_MS) {
+    clearTimeout(state.orientTimer);
+    state.orientTimer = 0;
+    state.lastOrientRender = now;
+    renderNow();
+    return;
+  }
+  if (!state.orientTimer) {
+    state.orientTimer = setTimeout(function () {
+      state.orientTimer = 0;
+      state.lastOrientRender = performance.now();
+      renderNow();
+    }, ORIENT_THROTTLE_MS - elapsed);
+  }
 }
 
 async function renderNow() {
@@ -854,7 +877,8 @@ function bindLive() {
     $('p-roll-num').value = state.params.roll;
     $('p-roll-rng').value = state.params.roll;
     markTouched('pitch'); markTouched('roll');
-    scheduleRender();
+    scheduleOrientRender();
+    drawHudOverlay();
   };
   // 相机开启后 fit() 会把预览/HUD 画布改成视频尺寸：HUD 浮层要按新尺寸重画
   // （不包这一层，桌面端无传感器时 HUD 会停在 16×9 的初始尺寸上，docs 侧同款）
@@ -1018,9 +1042,10 @@ function doAutoFix() {
                                    { shot: p.shot, charScale: p.char_scale, charAspect: aspect });
   if (!r) { setStatus(t('note.autofixFail')); return; }
   if (r.freeU !== undefined) {
-    // free 模式：freeP.u 由后端参数 x 承载不了——webui 的 freeP 在后端默认 (0.5,0.6)，
-    // 这里把吸附结果换算成等效提示（后端不接收 freeP，保持简单：只报吸附到了哪）
+    state.params.free_u = Math.round(r.freeU * 1000) / 1000;
+    markTouched('free_u');
     setStatus(t('note.snapFree', Math.round(r.snapped * 100)));
+    scheduleRender();
     return;
   }
   state.params.x = Math.round(r.x * 100) / 100;
@@ -1056,10 +1081,13 @@ function bindDrag() {
     var px = toCanvasPixel(ev);
     var p = state.params;
     if (p.mode === 'free') {
-      // free：拖动 = 立绘图心跟手（归一化 freeP；后端不收 freeP，
-      // 用 size_pct 高度 + 画面占比反推不出自由位置——故 free 拖动只改提示）
-      setStatus(t('note.dragFree', Math.round(px.u / cv.width * 100),
-                  Math.round(px.v / cv.height * 100)));
+      var fu = Math.max(0, Math.min(1, px.u / cv.width));
+      var fv = Math.max(0, Math.min(1, px.v / cv.height));
+      state.params.free_u = Math.round(fu * 1000) / 1000;
+      state.params.free_v = Math.round(fv * 1000) / 1000;
+      markTouched('free_u'); markTouched('free_v');
+      setStatus(t('note.dragFree', Math.round(fu * 100), Math.round(fv * 100)));
+      scheduleRender();
       return;
     }
     if (!window.arcamHud) return;
@@ -1322,7 +1350,9 @@ async function d3dInitEngine() {
 function d3dNoteOk() {
   if (!t3dReady()) return;
   var M3D = window.ARCAM_MMD, st = M3D.stats;
-  d3dNote(t('note.3dOk', M3D.srcName, st.tris, st.bones, st.poses));
+  d3dNote(t('note.3dOk', M3D.srcName, st.tris, st.bones, st.poses) +
+    (st.texMiss ? ' ' + t('note.3dTexMiss', st.texOk || 0, (st.texOk || 0) + st.texMiss)
+                : (st.kind === 'pmx' && st.texOk ? ' ' + t('note.3dTexPool', st.texOk) : '')));
 }
 
 /** 给 3D 当环境贴图（IBL）的照片缩略图（64×36）。本地版有实拍照片——
@@ -1363,17 +1393,49 @@ function mmdEnvFrame() {
   return envFrameCv;
 }
 
+var envStatsCache = null, envStatsSrc = null;
+function mmdEnvStats(frameCv) {
+  if (!frameCv) return null;
+  if (envStatsCache && envStatsSrc === envFrameSrc) return envStatsCache;
+  try {
+    var w = frameCv.width, h = frameCv.height;
+    var d = frameCv.getContext('2d').getImageData(0, 0, w, h).data;
+    var n = w * h, sr = 0, sg = 0, sb = 0, ssat = 0;
+    for (var i = 0; i < d.length; i += 4) {
+      var r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+      sr += r; sg += g; sb += b;
+      var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      ssat += mx > 0 ? (mx - mn) / mx : 0;
+    }
+    var mr = sr / n, mg = sg / n, mb = sb / n;
+    envStatsCache = {
+      lum: 0.2126 * mr + 0.7152 * mg + 0.0722 * mb,
+      r: mr, b: mb, sat: ssat / n, ok: true
+    };
+    envStatsSrc = envFrameSrc;
+    return envStatsCache;
+  } catch (e) { return null; }
+}
+
 /** 把 MMD 层画到目标画布上（预览/导出共用）。返回是否真画了。 */
 function drawMmdLayer(target, W, H) {
   var M3D = window.ARCAM_MMD;
   if (!t3dReady()) return false;
   var p = state.params;
   try {
+    if (M3D.params) {
+      M3D.params.shadow = p.shadow !== false;
+      M3D.params.shadowOpacity = 0.42 * (p.shadow_opacity === undefined ? 1.0 : p.shadow_opacity);
+      M3D.params.grain = p.grain !== false && (p.grain_scale === undefined || p.grain_scale > 0);
+      M3D.params.ibl = p.light !== false;
+    }
+    var envFrame = mmdEnvFrame();
+    var envStat = (p.light !== false && envFrame) ? mmdEnvStats(envFrame) : null;
     var ms = M3D.render({
       W: W, H: H, f: window.arcamHud.focalPx(W, H, p.feq),
       camH: p.h, pitch: p.pitch, roll: p.roll,
       x: p.x, d: p.d, hp: p.hp, scale: p.char_scale,
-      pose: state.pose3D, env: null, envFrame: mmdEnvFrame()
+      pose: state.pose3D, env: envStat, envFrame: p.light !== false ? envFrame : null
     });
     if (!ms) return false;
     var lay = M3D.canvas();

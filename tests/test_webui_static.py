@@ -75,7 +75,7 @@ HTML_DEFAULTS = [
 # params schema 十五键（WEB-SPEC §2 / cli.py 逐字同名）；depth_uploaded 由诊断状态自动带
 PARAM_KEYS = ["x", "d", "h", "hp", "feq", "pitch", "roll", "shot",
               "char_scale", "frame", "rot_basis", "mode", "size_pct",
-              "edge_bar", "tone",
+              "edge_bar", "free_u", "free_v", "tone",
               # 光影三开关（原版 LIGHT_ON/GRN/SHD；v1.3.0 接入，web 与 CLI 同语义）
               "light", "grain", "shadow",
               # 阴影方向/浓度（v1.6.0 新增创作控制，默认 = 原版行为）
@@ -1302,3 +1302,49 @@ def test_hidden_attribute_beats_display_rules():
         # 有风险元素不是问题（兜底在就能正确隐藏）——这里只是把它们列进断言消息，
         # 让人知道这条兜底到底在保护谁
         assert rule.search(css), f"{label}: 有 hidden+display 元素 {risky} 但没有兜底规则"
+
+
+def test_mmd_disposes_gpu_resources_and_no_dead_parser():
+    """mmd.js 切模/清空必须调 .dispose() 释放显存，且清理死 mmdparser.js 引用（C-03）。"""
+    for label, folder in (("webui", WEBUI), ("docs", DOCS)):
+        src = _strip_comments((folder / "mmd.js").read_text(encoding="utf-8"))
+        assert "disposeRoot" in src and "disposeMaterial" in src, \
+            f"{label}/mmd.js 缺 GPU 资源释放 helper"
+        assert ".dispose()" in src, f"{label}/mmd.js 未调用 .dispose()"
+        assert "scene.remove(root); disposeRoot(root)" in src, \
+            f"{label}/mmd.js 移除旧 root 后未立即释放 GPU 资源"
+        assert "mmdparser.js" not in src, f"{label}/mmd.js 仍引用废弃的 mmdparser.js"
+    assert not (WEBUI / "mmd" / "libs" / "mmdparser.js").exists()
+    assert not (DOCS / "mmd" / "libs" / "mmdparser.js").exists()
+
+
+def test_p2_frontend_wiring_and_dual_parity():
+    """F-01/F-02/F-03：3D env 采样、free 拖拽写回、onOrient 刷 HUD、软转屏与双端细节一致。"""
+    wapp = _strip_comments(_files()["app.js"])
+    dapp = _strip_comments(_pages_files()["app.js"])
+    for label, js in (("webui", wapp), ("docs", dapp)):
+        assert "mmdEnvStats(" in js, f"{label}/app.js 缺 3D 环境光采样 mmdEnvStats"
+        render_call = re.search(r"M3D\.render\(\{(.*?)\}\)", js, flags=re.S)
+        assert render_call, f"{label}/app.js 找不到 M3D.render("
+        assert not re.search(r"\benv\s*:\s*null\b", render_call.group(1)), \
+            f"{label}/app.js 仍对 M3D.render 硬编码 env: null（3D 调光/颗粒成死代码）"
+        assert "free_u" in _fn_body(js, "bindDrag") and "free_v" in _fn_body(js, "bindDrag"), \
+            f"{label}/app.js bindDrag free 模式未写回 free_u/free_v"
+        assert "free_u" in _fn_body(js, "doAutoFix"), \
+            f"{label}/app.js doAutoFix free 模式未写回 free_u"
+
+    w_orient = _strip_comments(_fn_body(wapp, "bindLive"))
+    assert "drawHudOverlay();" in w_orient.split("onOrient")[1], \
+        "webui/app.js onOrient 回调漏刷 drawHudOverlay()"
+    assert "note.3dTexMiss" in _fn_body(wapp, "d3dNoteOk"), \
+        "webui/app.js d3dNoteOk 漏报缺贴图计数（与 docs 不一致）"
+    dcss = _files()["style.css"]  # keep sanity check on docs css below
+    assert "pointer-events: none" in _pages_files()["style.css"], \
+        "docs/style.css .fold button[data-busy] 缺 pointer-events: none"
+    assert "site/vendor" not in _pages_files()["matte.js"], \
+        "docs/matte.js 仍残留已废弃目录名 site/vendor"
+    for label, folder in (("webui", WEBUI), ("docs", DOCS)):
+        ljs = _strip_comments((folder / "live.js").read_text(encoding="utf-8"))
+        assert "preview-canvas" in _fn_body(ljs, "syncTurn") and \
+               "hud-canvas" in _fn_body(ljs, "syncTurn"), \
+            f"{label}/live.js syncTurn 未同步反旋/复位 preview-canvas 与 hud-canvas"

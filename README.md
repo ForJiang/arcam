@@ -34,7 +34,7 @@ English intro at the bottom: [English](#english)
   pitch/roll，快门即出图，支持真·变焦（caps.zoom）与软转屏。
 - **立绘修图链**——纯色底抠图（泛洪）、自动裁边、柔边、镜头微糊、半身自动
   判定，与原版 `autoPrepareChar` 五步逐字对等。
-- **HUD 取景装饰**——地面网格 / 地平线 / 人体骨架 / 构图体检 11 条，网页侧
+- **HUD 取景装饰**——地面网格 / 地平线 / 人体骨架 / 构图体检 8 条，网页侧
   实时浮层、CLI 侧 `arcam render --overlay` 可出图。
 - **MMD 3D 立绘**（两个网页版都有）——three.js 真透视渲染：脚踩地面、影子落地、
   俯仰跟着走；四入口导入（zip/glb/文件夹/pmx）、姿势与主光/景深可调。本机版由
@@ -310,13 +310,13 @@ arcam render photo.jpg char.png -o shot.png --depth scan_0001.png --h 1.9   # �
 | `arcam/lidar_live.py` | —（离线新增，实时流，LIDAR-SPEC §6，可选） | TCP 帧协议 `serve`/`recv_frame`/`send_frame` |
 | `arcam/lidar_sim.py` | —（离线新增，LIDAR-SPEC §6） | 实时流协议模拟器（`lidar sim`：落盘 `.depth` 序列或推给 `serve`） |
 | `arcam/matte_tools.py` | `cutout.js:16-276` | `cut_solid_bg`/`content_bounds`/`auto_trim`/`soften_edge`/`auto_prepare_char` |
-| `arcam/hud.py` | `index.html:1746-1972` | 取景装饰六件套 + 构图提示 11 条的 PIL 对译（CLI `--overlay` 与网页浮层共用语义） |
-| `arcam/i18n.py` | `index.html:600-830` `TXT`+`t()` | 中英语言表单一来源（343 条，两侧 `i18n.js` 逐条一致） |
+| `arcam/hud.py` | `index.html:1746-1972` | 取景装饰六件套 + 构图提示 8 条的 PIL 对译（CLI `--overlay` 与网页浮层共用语义） |
+| `arcam/i18n.py` | `index.html:600-830` `TXT`+`t()` | 中英语言表单一来源（339 条，两侧 `i18n.js` 逐条一致） |
 | `arcam/webapp.py` | —（离线新增，`docs/WEB-SPEC.md` §1） | `arcam web` 后端：纯标准库 `http.server` + 渲染锁，`/api/*` 路由 |
 
 浏览器预览态专属、Python 核心不实现的三项（网页两侧都已覆盖）：取景器装饰的
 **实时浮层**由 `webui/hud.js` 与 `docs/hud.js` 画、CLI 侧由 `arcam/hud.py`
-（`index.html:1746-1972` 全量对译，六件套 + 11 条构图提示，见 `tests/test_hud.py`）
+（`index.html:1746-1972` 全量对译，六件套 + 8 条构图提示，见 `tests/test_hud.py`）
 经 `--overlay` 出图；软转屏轴互换（`screenAxisToFree`，`index.html:2093`）是拖拽
 交互，网页两侧 `live.js` 的 `syncTurn` 已覆盖转屏本身；3D 层（`draw3DLayer`/
 `mmd.js`）网页两侧已移植（`src/arcam/webui/mmd.js` + `docs/mmd.js`），Python 侧
@@ -365,7 +365,7 @@ arcam web --no-open              # 不自动开浏览器，自己贴地址（--o
 
 后端 `src/arcam/webapp.py` 一个文件、纯标准库 `http.server`（`ThreadingHTTPServer`
 + 渲染锁，防并发抢 numpy），路由契约见 `docs/WEB-SPEC.md` §1；前端
-`src/arcam/webui/` 三件（`index.html` / `style.css` / `app.js`），原生 fetch +
+`src/arcam/webui/` 七件（`index.html` / `style.css` / `app.js` / `i18n.js` / `hud.js` / `live.js` / `mmd.js` + `mmd/`），原生 fetch +
 canvas、无构建、无 CDN。上传的素材常驻**进程内存**（`POST /api/*` 全走同源回环），
 渲染复用 `compose.compose_shot` 同一条管线，`params` 与 CLI 摆放参数逐字同名
 （默认值 = 原版 `S`，显式值 > 深度测出 > 标称默认）。预览按 `scale` 降采样
@@ -380,7 +380,7 @@ canvas、无构建、无 CDN。上传的素材常驻**进程内存**（`POST /ap
 都会即时变。
 
 - **单一来源**：全表在 `src/arcam/i18n.py` 的 `TXT`（原版 160 条逐条搬运 + 两侧
-  与 CLI 新增 183 条，当前 343 条），网页两侧 `i18n.js` 与它逐条一致
+  与 CLI 新增 179 条，当前 339 条），网页两侧 `i18n.js` 与它逐条一致
   （`tests/test_webui_static.py` 有逐条比对门禁）；缺 key 会原样显示键名——
   立刻现形，不静默漏翻。
 - **CLI 侧**：**每个子命令**都收 `--lang zh|en`（默认 zh）——112 条 help、
@@ -403,7 +403,7 @@ canvas、无构建、无 CDN。上传的素材常驻**进程内存**（`POST /ap
 | `停止AR取景器.bat` | Windows | 同上（`netstat` + `taskkill /F`；权限不够会提示用管理员身份运行） |
 
 - 端口固定 **8765**，被占用时启动器会提前给人话提示（用停止脚本，或换端口）。
-- 换端口：**第二个可选参数** —— `./启动AR取景器.command 9000`、`启动AR取景器.bat 9000`。
+- 换端口：**第一个可选参数** —— `./启动AR取景器.command 9000`、`启动AR取景器.bat 9000`。
 - 启动器只建/用**项目里的 `.venv`**，不碰你的全局 Python；`.venv` 已存在就直接复用，
   重复双击幂等（不会重装、不会弄坏 venv）。
 - pypi 离线兜底：pip 装不上时，检查本机 `.venv` 里 numpy/PIL 是否已可导入，能导入
@@ -417,7 +417,7 @@ canvas、无构建、无 CDN。上传的素材常驻**进程内存**（`POST /ap
 - **仅本机、单用户**：服务只听 `127.0.0.1`，无账号、无鉴权，别往公网暴露。
 - **重启即清空**：上传的照片/立绘/深度帧都在进程内存里，停掉服务（或关掉终端窗口）
   再起来要从头传。
-- 端口被别的程序占用时换端口（启动器第二个可选参数）；老服务没退干净用
+- 端口被别的程序占用时换端口（启动器第一个可选参数）；老服务没退干净用
   `停止AR取景器.command/.bat`。
 - 抠图 / LiDAR 可选依赖（onnxruntime / pillow-heif 等）网页侧同样是懒加载，缺了
   `POST /api/matte` 会回 `{ok:false,error}` 带下载指引，不会 500。
@@ -442,15 +442,15 @@ GitHub Pages 只伺服静态文件、跑不了 Python 服务，所以把 focal/p
 - **部署**：仓库 Settings → Pages → Source 选 `main` 分支 `/docs` 目录即可
   （推送脚本 `tools/push-to-github.sh` 会一并开启）。站内所有运算都在访客浏览器里，
   照片立绘不出设备。
-- **正确性基准**：`docs/tests/golden.json` 由 Python 管线生成（40 组 focal /
-  200 组 project / 120 组 place / 102 组 placement / 3 组整帧 scene + v1.9.0
+- **正确性基准**：`docs/tests/golden.json` 由 Python 管线生成（43 组 focal /
+  202 组 project / 122 组 place / 104 组 placement / 3 组整帧 scene + v1.9.0
   起 10 张合成 fixture 上的光照五组：measureRegion 7 / bakeLit 17 / charStats 4 /
-  litScaleBucket 8 / grainTile 2，共 503 向量），JS 侧偏差 < 1e-9（引擎 libm 的
+  litScaleBucket 8 / grainTile 2，共 512 向量），JS 侧偏差 < 1e-9（引擎 libm 的
   1 ulp 差，比阈值低 7 个数量级），其中 bakeLit 出图**逐字节全等**（0 容差）；
   合成调用序列与 scene 字段顺序与 Python 逐项对齐。Node 侧差分夹具
-  `tools/golden-diff.mjs` 逐向量跑其中 500 个（scene 组 3 个只做 Python 侧重算，
-  浏览器侧无对拍物），实测 `DIFF total=500 bad=0 worst=5.551e-17`；Python 侧重算
-  门禁 `tests/test_golden_recompute.py`（503 向量必须能被当前实现逐向量重算，
+  `tools/golden-diff.mjs` 逐向量跑其中 509 个（scene 组 3 个只做 Python 侧重算，
+  浏览器侧无对拍物），实测 `DIFF total=509 bad=0 worst=5.551e-17`；Python 侧重算
+  门禁 `tests/test_golden_recompute.py`（512 向量必须能被当前实现逐向量重算，
   fixture 不许悄悄过期）。
 
 ## 测试
@@ -472,7 +472,7 @@ GitHub Pages 只伺服静态文件、跑不了 Python 服务，所以把 focal/p
   见 `tests/test_{geometry,placement,frames,lighting,sprite,compose,scene,tone,matting}.py`
   （v1.0 并行期按 P1–P4 分区写，文件即分区，见 `docs/SPEC.md` §2）。
 - `tests/test_golden_recompute.py`：Pages 版数值基准 `docs/tests/golden.json` 必须
-  能用当前 Python 实现逐向量重算（503 向量全比对，bakeLit 逐字节 0 容差），
+  能用当前 Python 实现逐向量重算（512 向量全比对，bakeLit 逐字节 0 容差），
   fixture 不许悄悄过期。
   配套 `tools/golden-diff.mjs`（Node 跑 JS 侧差分，实测最大偏差 5.551e-17）：
 
@@ -488,9 +488,8 @@ GitHub Pages 只伺服静态文件、跑不了 Python 服务，所以把 focal/p
   .venv/bin/python tools/lidar-e2e-smoke.py
   ```
 
-当前 **897 passed / 1 skipped**（1 skip 为 onnxruntime 已装时 CLI 抠图 E2E 由
-P4 覆盖的既定跳过；可选依赖 pillow-heif/OpenEXR/imageio 装全后 HEIC/EXR 深度
-与 mp4 路径全部真跑）。覆盖率 98%（4734 语句 / 90 未覆盖）。历轮全项目审计：
+当前 **942 passed / 9 skipped**（可选依赖 onnxruntime / pillow-heif / OpenEXR /
+imageio 等按本机安装情况跳过对应 E2E 与格式用例）。历轮全项目审计：
 v1.1.0 修 16 个功能障碍与静默错误（free 模式 rot_basis/edge_bar 整条渲染链
 断链、char-layer --frame 静默失效、lidar serve 一帧不收、视频背景双重除法、
 Pages 抠图阈值 1 ulp 翻面等）、v1.1.1 补验可选依赖路径再修 2 个（HEIC 量程
@@ -561,7 +560,7 @@ Python.
 - **Character matting chain** — solid-background flood-fill matting, auto trim, edge
   softening, slight lens blur, half-body auto-detection; verbatim parity with the
   original `autoPrepareChar` five steps (ISNet-anime via onnxruntime, lazy-loaded).
-- **HUD framing overlays** — ground grid / horizon / body skeleton / 11 composition
+- **HUD framing overlays** — ground grid / horizon / body skeleton / 8 composition
   checks; live overlays on the web fronts, `arcam render --overlay` on the CLI.
 - **MMD 3D characters** (both web fronts) — true-perspective three.js rendering: feet
   on the ground, shadow landing on the ground, pitch following the camera; four import
@@ -622,10 +621,11 @@ defaults.
 ### Correctness
 
 The GitHub Pages front is pinned to the Python pipeline by a generated golden bench
-(`docs/tests/golden.json`, 503 vectors across focal / project / place / placement /
+(`docs/tests/golden.json`, 512 vectors across focal / project / place / placement /
 scene plus five lighting groups): JS-side deviation < 1e-9, with bakeLit render output
 byte-identical (0 tolerance). The Python test suite currently stands at
-**897 passed / 1 skipped** with 98% coverage (4734 statements / 90 uncovered). Every
+**942 passed / 9 skipped** (optional dependency tests skip automatically when
+extras such as onnxruntime / pillow-heif / OpenEXR / imageio are absent). Every
 public function's docstring cites its `index.html:<line>` / `cutout.js:<line>` origin;
 the full contract set lives in `docs/SPEC.md`.
 

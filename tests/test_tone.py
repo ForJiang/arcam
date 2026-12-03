@@ -412,3 +412,26 @@ def test_empty_layer_and_bad_shapes_raise() -> None:
         tone_matched_layer(np.zeros((10, 10, 3)), np.zeros((10, 10, 3)))
     with pytest.raises(ValueError):
         tone_matched_layer(np.zeros((10, 10, 4)), np.zeros((12, 10, 3)))
+
+
+@pytest.mark.parametrize("soft", [False, True])
+def test_bit_exact_large_canvas_nonzero_ring_origin(soft: bool) -> None:
+    """大图 rx>0 且 ry>0 回归钉（C-01）：曾把局部偏移 (by, bx) 错写进画布左上角。"""
+    h, w = 120, 160
+    layer = np.zeros((h, w, 4), dtype=np.float64)
+    rng = np.random.default_rng(777 + int(soft))
+    layer[60:95, 70:110, :3] = rng.random((35, 40, 3))
+    layer[60:95, 70:110, 3] = 1.0
+    if soft:
+        layer[60:95, 110:114, :3] = 185.0 / 255.0
+        layer[60:95, 110:114, 3] = rng.integers(8, 255, (35, 4)) / 255.0
+    bg = np.random.default_rng(888 + int(soft)).integers(0, 256, (h, w, 3), dtype=np.uint8)
+    layer_u8 = (np.clip(layer, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+    ref, diag = _tone_ref_js(layer_u8, bg)
+    got = tone_matched_layer(layer, bg.astype(np.float64) / 255.0)
+    assert ref is not None and got is not None and diag["bn"] >= 500
+    got_u8 = (np.clip(got, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+    assert np.array_equal(got_u8, ref), f"soft={soft} 大画布 rx>0,ry>0 边缘羽化与原版不一致"
+    # 画布左上角远离立绘处必须保持全透明零（不应再被羽化坐标错位污染）
+    assert int(got_u8[:30, :30].sum()) == 0

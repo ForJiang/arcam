@@ -7,7 +7,7 @@
 # 用法：
 #   在 Finder 里双击本文件（系统会用「终端」打开它），或在终端里：
 #     ./启动AR取景器.command            # 默认端口 8765
-#     ./启动AR取景器.command 9000       # 换端口（第二个可选参数）
+#     ./启动AR取景器.command 9000       # 换端口（第一个可选参数）
 #
 # 做什么（全程中文提示，失败给人话指引）：
 #   1. 找 python3（只读探测，不碰你的全局 Python；顺序：PATH → /usr/bin
@@ -30,7 +30,7 @@ VENV_PY="$VENV_DIR/bin/python"
 say() { printf '[AR取景器] %s\n' "$*"; }
 die() { printf '[AR取景器] 出错：%s\n' "$*" >&2; exit 1; }
 
-# ---------- 0. 端口（第二个可选参数，默认 8765） ----------
+# ---------- 0. 端口（第一个可选参数，默认 8765） ----------
 PORT="${1:-8765}"
 case "$PORT" in
   ''|*[!0-9]*)
@@ -54,8 +54,7 @@ for c in "$(command -v python3 2>/dev/null || true)" \
          /opt/homebrew/bin/python3 \
          /usr/local/bin/python3 \
          /home/linuxbrew/.linuxbrew/bin/python3 \
-         /Library/Frameworks/Python.framework/Versions/*/bin/python3 \
-         /usr/local/bin/python3 ; do
+         /Library/Frameworks/Python.framework/Versions/*/bin/python3 ; do
   [ -n "$c" ] && [ -x "$c" ] || continue
   if py_ok "$c"; then PY3="$c"; break; fi
 done
@@ -95,7 +94,7 @@ fi
 
 # ---------- 3. 依赖：numpy + pillow（先试 pip，失败退化为本机导入检查） ----------
 say "正在确认依赖（numpy / pillow；只装这两个，不引入任何第三方 web 框架）…"
-if "$VENV_PY" -m pip install numpy pillow >/dev/null 2>&1; then
+if "$VENV_PY" -m pip install "numpy>=2.0" "pillow>=11.0" >/dev/null 2>&1; then
   :
 else
   say "pip 这条路没走通（本机 pypi 可能离线，或这个 .venv 里没有 pip）——转为本机导入检查…"
@@ -105,8 +104,8 @@ if "$VENV_PY" -c 'import numpy, PIL' >/dev/null 2>&1; then
 else
   die "这个 .venv 里既装不上、也没有现成的 numpy / pillow，网页服务的渲染核心就是它们，缺了跑不起来。
     任选其一，弄好后重新双击本脚本：
-      1) 联网后执行：\"$VENV_PY\" -m pip install numpy pillow
-      2) 有 uv 的话：uv pip install --python \"$VENV_PY\" numpy pillow
+      1) 联网后执行：\"$VENV_PY\" -m pip install \"numpy>=2.0\" \"pillow>=11.0\"
+      2) 有 uv 的话：uv pip install --python \"$VENV_PY\" \"numpy>=2.0\" \"pillow>=11.0\"
       3) 删掉 .venv 换一个装好 numpy/pillow 的 python3 再来：rm -rf \"$VENV_DIR\""
 fi
 
@@ -120,10 +119,17 @@ if "$VENV_PY" - "$PORT" <<'PYEOF' >/dev/null 2>&1
 import socket
 import sys
 
-s = socket.socket()
-s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+port = int(sys.argv[1])
+c = socket.socket()
 try:
-    s.bind(("0.0.0.0", int(sys.argv[1])))
+    if c.connect_ex(("127.0.0.1", port)) == 0:
+        sys.exit(1)
+finally:
+    c.close()
+
+s = socket.socket()
+try:
+    s.bind(("0.0.0.0", port))
 except OSError:
     sys.exit(1)
 finally:

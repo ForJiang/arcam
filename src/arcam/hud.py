@@ -8,7 +8,7 @@
 - :func:`grid_paths` / :func:`draw_grid` ↔ ``gridPaths``/``drawGrid``  1774-1824
 - :func:`draw_horizon`    ↔ ``drawHorizon``      1826-1837
 - :func:`draw_figure`     ↔ ``drawFigure``       1839-1876
-- :func:`composition_hints` ↔ ``compositionHints`` 1890-1937（11 条）
+- :func:`composition_hints` ↔ ``compositionHints`` 1890-1937（8 条）
 - :func:`draw_hud_text`   ↔ ``hud``              1957-1972
 
 口径：几何全部走 :func:`arcam.geometry.project`（不自己实现投影）；颜色/线宽/
@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass
 
@@ -31,6 +32,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from arcam.geometry import Camera, focal_px, project
+from arcam.numeric import js_round
 from arcam.placement import SHOTS, SpritePlacement, Subject
 
 # ─────────────────────── 字体 ───────────────────────
@@ -45,6 +47,7 @@ _FONT_CANDIDATES = (
 )
 
 
+@functools.lru_cache(maxsize=16)
 def _font(size: int) -> ImageFont.FreeTypeFont:
     """按候选表取第一个可用的 truetype；全缺回落位图默认字（不抛）。"""
     for path in _FONT_CANDIDATES:
@@ -410,7 +413,7 @@ def draw_figure(img: np.ndarray, cam: Camera, subject: Subject) -> np.ndarray:
 def composition_hints(cam: Camera, placement: SpritePlacement | None, *,
                       canvas_size: tuple[int, int], shot: str = "全身",
                       mode: str = "ground", lang: str = "zh") -> list[str]:
-    """构图体检 11 条（index.html:1890-1937 的 1:1 对译，全部并列无优先级）。
+    """构图体检 8 条（index.html:1890-1937 的 1:1 对译，全部并列无优先级）。
 
     判据（逐字）：地平线位置 hr∈[0.42,0.58]；pitch>40 压扁；pitch<−35 拉长；
     **整块出画早退**（中心出画但半个身子在画面里是常见构图，不报）；三分线
@@ -465,43 +468,98 @@ def composition_hints(cam: Camera, placement: SpritePlacement | None, *,
 
 # ─────────────────────── hud ───────────────────────
 
+def _text_width(draw: ImageDraw.ImageDraw, text: str, font) -> float:
+    if hasattr(font, "getlength"):
+        return float(font.getlength(text))
+    return float(draw.textlength(text, font=font))
+
+
+def _wrap_hints(draw: ImageDraw.ImageDraw, hints: list[str], font,
+                max_w: float) -> list[str]:
+    """构图提示按画布宽度贪心断行（与 docs/hud.js wrapHints 同口径）。"""
+    sep = "\u3000\u00b7\u3000"
+    prefix = "\u26a0 "
+    lines: list[str] = []
+    cur = ""
+    for i, hint in enumerate(hints):
+        seg = (prefix if i == 0 else sep) + hint
+        cand = cur + seg
+        if cur and _text_width(draw, cand, font) > max_w:
+            lines.append(cur)
+            cur = prefix + hint
+        else:
+            cur = cand
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def draw_hud_text(img: np.ndarray, cam: Camera, subject: Subject, *,
                   has_char: bool, canvas_size: tuple[int, int],
                   lang: str = "zh", shot: str = "全身",
                   mode: str = "ground",
                   placement: SpritePlacement | None = None) -> tuple[np.ndarray, list[str]]:
-    """HUD 读数（index.html:1957-1972 的 1:1 对译）。
+    """HUD 读数（index.html:1957-1972 的 1:1 对译，含半透明圆角暗底与第 4 行提示）。
 
     三行：俯角/滚转（一位小数）；预览 W×H 与 focal（取整）；人物占画面高%
-    （一位小数）或 behind/nochar 警告。第四行是构图提示（``⚠`` 前缀、全角
-    中点连接）。返回 (画后的图, hints 列表)。
+    （一位小数）或 behind/nochar 警告。第四行及后续折行是构图提示（``⚠`` 前缀、
+    全角中点连接，琥珀黄警示色）。返回 (画后的图, hints 列表)。
     """
     from arcam.i18n import t
     pil = _to_pil(img)
-    draw = ImageDraw.Draw(pil)
     W, H = canvas_size
     a = project(subject.lateral_m, -cam.height_m, subject.distance_m, cam)
     b = project(subject.lateral_m, subject.height_m - cam.height_m, subject.distance_m, cam)
     px = abs(a[1] - b[1]) if (a and b) else 0.0
     lines: list[str] = []
+    warns: list[bool] = []
     lines.append(t("hud.line1", f"{cam.pitch_deg:.1f}", f"{cam.roll_deg:.1f}", lang=lang))
+    warns.append(False)
     lines.append(t("hud.line2", W, H, f"{focal_px(cam):.0f}", lang=lang))
+    warns.append(False)
     if has_char:
         if a and b:
             lines.append(t("hud.person", f"{px / H * 100:.1f}", lang=lang))
+            warns.append(False)
         else:
             lines.append(t("hud.behind", lang=lang))
+            warns.append(True)
     else:
         lines.append(t("hud.nochar", lang=lang))
+        warns.append(True)
+
     fs, lh, m, sw = hud_scale(W, H)
     font = _font(fs)
-    y = m
-    for line in lines:
-        draw.text((m, y), _strip_tags(line), font=font, fill=(255, 255, 255),
-                  stroke_width=sw, stroke_fill=(0, 0, 0))
-        y += lh
     hints = composition_hints(cam, placement, canvas_size=canvas_size,
                               shot=shot, mode=mode, lang=lang)
+    probe_draw = ImageDraw.Draw(pil)
+    if hints:
+        hint_lines = _wrap_hints(probe_draw, hints, font, max(60.0, float(W - m * 2)))
+        for hline in hint_lines:
+            lines.append(hline)
+            warns.append(True)
+
+    stripped = [_strip_tags(line) for line in lines]
+    max_line_w = max((_text_width(probe_draw, line, font) for line in stripped), default=0.0)
+    plate_w = min(max_line_w, max(0.0, float(W - m * 2 - 10)))
+    x0 = max(0, m - 5)
+    y0 = max(0, m - 4)
+    x1 = min(W - 1, int(round(x0 + plate_w + m * 2 + 10)))
+    y1 = min(H - 1, int(y0 + len(lines) * lh + m + 4))
+    if x1 > x0 and y1 > y0 and pil.size == (W, H):
+        plate = Image.new("RGBA", pil.size, (0, 0, 0, 0))
+        pdraw = ImageDraw.Draw(plate)
+        rr = max(0, min(m, (x1 - x0) // 2, (y1 - y0) // 2))
+        pdraw.rounded_rectangle([x0, y0, x1, y1], radius=rr, fill=(0, 0, 0, 107))
+        pil = Image.alpha_composite(pil.convert("RGBA"), plate).convert("RGB")
+
+    draw = ImageDraw.Draw(pil)
+    y = m
+    for line, is_warn in zip(stripped, warns):
+        fill = (255, 213, 79) if is_warn else (255, 255, 255)
+        draw.text((m, y), line, font=font, fill=fill,
+                  stroke_width=sw, stroke_fill=(0, 0, 0))
+        y += lh
     return np.asarray(pil), hints
 
 
@@ -514,8 +572,8 @@ def hud_scale(width: int, height: int) -> tuple[int, int, int, int]:
     按画布短边比例算，640×480 时得 13px（与网页侧逐位同公式）；行高/边距/
     描边都跟着字号走。两侧 hud.js 的 ``hudScale`` 是同一公式，改这里必须同改。
     """
-    fs = max(11, min(28, round(min(width, height) / 38)))
-    return fs, fs + 5, round(fs * 0.62), max(2, round(fs / 4))
+    fs = max(11, min(28, js_round(min(width, height) / 38.0)))
+    return fs, fs + 5, js_round(fs * 0.62), max(2, js_round(fs / 4.0))
 
 
 def _strip_tags(s: str) -> str:

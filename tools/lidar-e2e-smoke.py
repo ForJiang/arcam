@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,7 @@ from arcam.plane import camera_env_from_plane, fit_ground_plane  # noqa: E402
 
 W, H = 640, 480
 H_CAM, PITCH, ROLL = 1.5, 20.0, -8.0
-OUT = Path("/tmp/arcam-heic")
+OUT = Path(tempfile.gettempdir()) / "arcam-heic"
 OUT.mkdir(parents=True, exist_ok=True)
 
 
@@ -146,7 +147,7 @@ def main() -> int:
     shot = compose_shot(
         np.asarray(Image.open(heic).convert("RGB")).astype(np.float64) / 255.0,
         char.astype(np.float64) / 255.0, subj, cam, frame_key="满幅", depth=frame)
-    out = (np.clip(shot.shot, 0, 1) * 255).astype(np.uint8)
+    out = np.asarray(shot.shot, dtype=np.uint8)
     Image.fromarray(out, "RGB").save(OUT / "e2e.jpg", quality=92)
     print("深度驱动合成 OK: %s → %s" % (out.shape, OUT / "e2e.jpg"))
     return 0

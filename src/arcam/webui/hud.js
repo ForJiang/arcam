@@ -260,7 +260,7 @@
     ctx.restore();
   }
 
-  // ── compositionHints（index.html:1890-1937，11 条全并列）─────────
+  // ── compositionHints（index.html:1890-1937，8 条全并列）──────────
   // 景别表全文件只此一份（currentPlacementOf 共用；webui 没有 arcam-core，
   // docs 侧那份改为从 arcam-core.js import —— 两边都不许再出现第二份）
   var SHOTS = { "全身": 1.00, "膝上": 0.72, "腰上": 0.47, "胸上": 0.28, "头肩": 0.20 };

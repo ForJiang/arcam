@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 ForJiang
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 /* arcam web UI（GitHub Pages 版） — 原生 ES2022 module，零依赖、零框架、零 CDN。
  * 契约：docs/SITE-SPEC.md §2/§3（数值口径与 Python 逐字一致，由 arcam-core.js /
  * arcam-render.js 两个模块承载；本文件只做页面接线：上传 → composeShot → 预览/下载）。
@@ -25,7 +25,8 @@ const pipelineReady = core !== null && renderMod !== null;
 const S_DEFAULTS = {
   x: 0, d: 4, h: 1.6, hp: 1.65, feq: 23, pitch: 0, roll: 0,
   shot: '全身', char_scale: 1.0, frame: '满幅', rot_basis: 'world',
-  mode: 'ground', size_pct: 60, edge_bar: 0, tone: false,
+  mode: 'ground', size_pct: 60, edge_bar: 0,
+  free_u: 0.5, free_v: 0.6, tone: false,
   // 光影三开关（v1.3.0）：三项都直接改变出图。v1.9.0 起网页版同样真烘
   // 环境光/颗粒（docs/arcam-lighting.js 移植 bakeLit，本地版走 webapp →
   // compose 的同一条门），不再有「只叠阴影」的版本差。
@@ -42,6 +43,7 @@ const RANGES = {
 };
 
 const DEBOUNCE_MS = 300;         // 任何参数改动 300ms 防抖自动重渲（WEB-SPEC §3）
+const ORIENT_THROTTLE_MS = 150;  // 实时相机陀螺仪 150ms 节流渲染（防连续微晃防抖饥饿）
 const PREVIEW_LONG_EDGE = 1280;  // 预览降采样长边上限（export 永远全尺寸，同本地后端 scale 语义）
 
 const state = {
@@ -50,7 +52,9 @@ const state = {
   photoCanvasFull: null, photoCanvasPreview: null,
   charImg: null, charName: '', charCanvas: null, charOrig: null, charHasAlpha: false,
   renderSeq: 0,   // 序号哨兵：过期异步渲染直接丢弃，防旧图盖新图
-  renderTimer: 0
+  renderTimer: 0,
+  orientTimer: 0,
+  lastOrientRender: 0
 };
 
 /* ================= 3. 小工具 ================= */
@@ -273,6 +277,7 @@ function composeParams(p) {
     charScale: p.char_scale,
     rotBasis: p.rot_basis,
     edgeBar: p.edge_bar,
+    freeP: [p.free_u, p.free_v],
     tone: !!p.tone,
     light: p.light !== false,
     grain: p.grain !== false,
@@ -289,6 +294,25 @@ function composeParams(p) {
 function scheduleRender() {
   clearTimeout(state.renderTimer);
   state.renderTimer = setTimeout(renderNow, DEBOUNCE_MS);
+}
+
+function scheduleOrientRender() {
+  const now = performance.now();
+  const elapsed = now - state.lastOrientRender;
+  if (elapsed >= ORIENT_THROTTLE_MS) {
+    clearTimeout(state.orientTimer);
+    state.orientTimer = 0;
+    state.lastOrientRender = now;
+    renderNow();
+    return;
+  }
+  if (!state.orientTimer) {
+    state.orientTimer = setTimeout(() => {
+      state.orientTimer = 0;
+      state.lastOrientRender = performance.now();
+      renderNow();
+    }, ORIENT_THROTTLE_MS - elapsed);
+  }
 }
 
 async function renderNow() {
@@ -388,12 +412,13 @@ async function doMatte() {
 
 /* ---- 下载：PNG / 立绘层 / zip 三件套（全尺寸重合成，不用预览那份） ---- */
 
-async function composeFull() {
+async function composeFull(extra) {
   const p = state.params;
+  const kw = extra ? Object.assign(composeParams(p), extra) : composeParams(p);
   return renderMod.composeShot(
     state.photoCanvasFull, state.charCanvas, subjOf(p),
     camOf(p, state.photoCanvasFull.width, state.photoCanvasFull.height),
-    composeParams(p));
+    kw);
 }
 
 async function doExportPng() {
@@ -444,20 +469,13 @@ async function doExportBundle() {
     // 没有照片时 composeFull 里的 camOf 会拿 null.width 抛裸 TypeError；先人话挡掉，
     // 也省掉一遍白跑的合成（doExportPng 同款校验）
     if (!state.photoCanvasFull) throw new Error(t('err.noPhotoBundle'));
-    const r = await composeFull(); // { shot, rect, scene, light }
-    // 素材包的 character.png 必须是「与 shot.jpg 同一个裁切框」的那份立绘层：
-    // Python cmd_bundle 明确不另调 compose_char_layer（它内部固定 '满幅'，
-    // 换画幅会与裁切后的 shot.jpg 错位），而是复用 composeShot 内部带出来的层。
-    // JS 侧 composeShot 的返回值里没有层（那是服务端 _Render 的内部产物），
-    // 所以用同一套参数走 composeCharLayer 拿同框层：frameRect 与落位都由同一批
-    // 参数决定，裁出来必然与 shot.jpg 严丝合缝。
-    // 光也要同一套：sampleLightFor 按 composeShot ③ 的同一算法现采一份传进去
-    // （Python compose_shot 第二遍传 light_used 的 JS 对译）—— 少了这一句，
-    // Pages 素材包的 character.png 不烘光而 shot.jpg 烘过，两层不同光。
+    // 先量一遍光供 composeFull 与 composeCharLayer 共用（省一次全尺寸铺帧+采光）
     const layerKw = composeParams(p);
-    layerKw.sample = renderMod.sampleLightFor(
+    const sharedSample = renderMod.sampleLightFor(
       state.photoCanvasFull, state.charCanvas, subjOf(p),
       camOf(p, state.photoCanvasFull.width, state.photoCanvasFull.height), layerKw);
+    layerKw.sample = sharedSample;
+    const r = await composeFull({ sample: sharedSample }); // { shot, rect, scene, light }
     const layerRes = await renderMod.composeCharLayer(
       state.charCanvas, subjOf(p),
       camOf(p, state.photoCanvasFull.width, state.photoCanvasFull.height),
@@ -841,9 +859,8 @@ function doPrep() {
   if (!state.charCanvas) { showTip('note.chNone'); return; }
   const MT = window.arcamMatteTools;
   if (!MT) { setStatus(t('err.matteModuleShort'), null, true); return; }
-  const before = MT.copyOf(state.charCanvas);
   const r = MT.autoPrepareChar(state.charCanvas);
-  if (r.canvas !== before && (r.cut !== null || r.trimmed)) {
+  if (r.canvas && (r.cut !== null || r.trimmed || (r.actions && r.actions.length > 0))) {
     state.charCanvas = r.canvas;
   }
   const parts = [];
@@ -917,11 +934,19 @@ function draw3DInto(full, rect) {
   const cam = camOf(p, W, H);
   let lay = null;
   try {
+    if (M3D.params) {
+      M3D.params.shadow = p.shadow !== false;
+      M3D.params.shadowOpacity = 0.42 * (p.shadow_opacity === undefined ? 1.0 : p.shadow_opacity);
+      M3D.params.grain = p.grain !== false && (p.grain_scale === undefined || p.grain_scale > 0);
+      M3D.params.ibl = p.light !== false;
+    }
+    const envFrame = mmdEnvFrame();
+    const envStat = (p.light !== false && envFrame) ? mmdEnvStats(envFrame) : null;
     const ms = M3D.render({
       W: W, H: H, f: core.focalPx(W, H, p.feq),
       camH: p.h, pitch: p.pitch, roll: p.roll,
       x: p.x, d: p.d, hp: p.hp, scale: p.char_scale,
-      pose: state.pose3D, env: null, envFrame: mmdEnvFrame(),
+      pose: state.pose3D, env: envStat, envFrame: p.light !== false ? envFrame : null,
     });
     if (ms) lay = M3D.canvas();
   } catch (e) {
@@ -945,7 +970,8 @@ function placementForScene(cam, rect) {
   const ch = state.charCanvas || char3dPlaceholder();
   return core.currentPlacement(ch.width, ch.height, subj, cam, {
     mode: p.mode, sizePct: p.size_pct, charScale: p.char_scale,
-    rotBasis: p.rot_basis, shot: p.shot, edgeBar: p.edge_bar, rect: rect,
+    rotBasis: p.rot_basis, shot: p.shot, freeP: [p.free_u, p.free_v],
+    edgeBar: p.edge_bar, rect: rect,
   });
 }
 
@@ -989,7 +1015,30 @@ function d3dNoteOk() {
 /** 给 3D 当环境贴图（IBL）的照片缩略图（64×36）。原版用相机当前帧
  *  （index.html:1679-1685）；Pages 没有实时帧 —— **照片就是这片环境**，拿它同源。
  *  缓存着，照片换了才重画（PMREM 不便宜，别每帧跑）。 */
-let envFrameCv = null, envFrameSrc = null;
+let envFrameCv = null, envFrameSrc = null, envStatsCache = null, envStatsSrc = null;
+function mmdEnvStats(frameCv) {
+  if (!frameCv) return null;
+  if (envStatsCache && envStatsSrc === envFrameSrc) return envStatsCache;
+  try {
+    const w = frameCv.width, h = frameCv.height;
+    const d = frameCv.getContext('2d').getImageData(0, 0, w, h).data;
+    const n = w * h;
+    let sr = 0, sg = 0, sb = 0, ssat = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+      sr += r; sg += g; sb += b;
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      ssat += mx > 0 ? (mx - mn) / mx : 0;
+    }
+    const mr = sr / n, mg = sg / n, mb = sb / n;
+    envStatsCache = {
+      lum: 0.2126 * mr + 0.7152 * mg + 0.0722 * mb,
+      r: mr, b: mb, sat: ssat / n, ok: true,
+    };
+    envStatsSrc = envFrameSrc;
+    return envStatsCache;
+  } catch (e) { return null; }
+}
 function mmdEnvFrame() {
   const src = state.photoCanvasFull;
   if (!src) return null;
@@ -1241,7 +1290,9 @@ function doAutoFix() {
                        { shot: p.shot, charScale: p.char_scale, charAspect: aspect });
   if (!r) { setStatus(t('note.autofixFail'), null, true); return; }
   if (r.freeU !== undefined) {
+    p.free_u = Math.round(r.freeU * 1000) / 1000;
     setStatus(t('note.snapFree', Math.round(r.snapped * 100)));
+    renderNow();
     return;
   }
   p.x = Math.round(r.x * 100) / 100;
@@ -1275,8 +1326,12 @@ function bindDrag() {
     const px = toCanvasPixel(ev);
     const p = state.params;
     if (p.mode === 'free') {
-      setStatus(t('note.dragFree', Math.round(px.u / cv.width * 100),
-                  Math.round(px.v / cv.height * 100)));
+      const fu = Math.max(0, Math.min(1, px.u / cv.width));
+      const fv = Math.max(0, Math.min(1, px.v / cv.height));
+      p.free_u = Math.round(fu * 1000) / 1000;
+      p.free_v = Math.round(fv * 1000) / 1000;
+      setStatus(t('note.dragFree', Math.round(fu * 100), Math.round(fv * 100)));
+      scheduleRender();
       return;
     }
     const H = window.arcamHud;
@@ -1439,7 +1494,7 @@ function bindLive() {
     $('p-pitch-rng').value = p.pitch;
     $('p-roll-num').value = p.roll;
     $('p-roll-rng').value = p.roll;
-    scheduleRender();
+    scheduleOrientRender();
     drawHudOverlay();
   };
   // 相机开启后每帧重画 HUD（视频尺寸在 fit 里才知道）

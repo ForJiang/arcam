@@ -102,8 +102,10 @@ def _tone_prefix(layer_rgba01: np.ndarray, bg_rgb01: np.ndarray) -> dict | None:
     n = int(xs.size)
     if n < TONE_MIN_N:
         return None
-    rgb = layer[..., :3].astype(np.float64)
-    mr, mg, mb = (float(rgb[..., i][m].sum()) / n for i in range(3))
+    box = layer[y0:y1 + 1, x0:x1 + 1, :3].astype(np.float64)
+    boxm = m[y0:y1 + 1, x0:x1 + 1]
+    rgb_m = box[boxm]
+    mr, mg, mb = (float(rgb_m[:, i].sum()) / n for i in range(3))
 
     pad = js_round(max(x1 - x0, y1 - y0) * 0.2) + 8
     rx = max(0, x0 - pad)
@@ -122,14 +124,13 @@ def _tone_prefix(layer_rgba01: np.ndarray, bg_rgb01: np.ndarray) -> dict | None:
     bn = int(valid.sum())
     if bn < TONE_MIN_N:
         return None
-    br, bgc, bb = (float(breg[..., i][valid].sum()) / bn for i in range(3))
+    breg_v = breg[valid]
+    br, bgc, bb = (float(breg_v[:, i].sum()) / bn for i in range(3))
 
-    box = rgb[y0:y1 + 1, x0:x1 + 1]
-    boxm = m[y0:y1 + 1, x0:x1 + 1]
-    hmodel = np.bincount(np.floor(_luma(box[boxm])).astype(np.int64), minlength=256)
+    hmodel = np.bincount(np.floor(_luma(rgb_m)).astype(np.int64), minlength=256)
     m_hist = np.zeros(256, dtype=np.int64)
     m_hist[:hmodel.size] = hmodel
-    hbg = np.bincount(np.floor(_luma(breg[valid])).astype(np.int64), minlength=256)
+    hbg = np.bincount(np.floor(_luma(breg_v)).astype(np.int64), minlength=256)
     b_hist = np.zeros(256, dtype=np.int64)
     b_hist[:hbg.size] = hbg
     mLo, mHi = _percentile(m_hist, n)
@@ -141,7 +142,8 @@ def _tone_prefix(layer_rgba01: np.ndarray, bg_rgb01: np.ndarray) -> dict | None:
     t_range = range_m + (range_b - range_m) * k_tone
     t_lo = mLo + (bLo - mLo) * k_tone
     return {
-        "layer": layer, "bg": bg, "m": m, "rgb": rgb, "n": n,
+        "layer": layer, "bg": bg, "m": m, "rgb_m": rgb_m, "n": n,
+        "x0": x0, "y0": y0, "x1": x1, "y1": y1,
         "mr": mr, "mg": mg, "mb": mb,
         "rx": rx, "ry": ry, "rw": rw, "rh": rh,
         "breg": breg, "valid": valid, "bn": bn, "br": br, "bgc": bgc, "bb": bb,
@@ -200,7 +202,8 @@ def tone_matched_layer(layer_rgba01: np.ndarray, bg_rgb01: np.ndarray) -> np.nda
     layer = p["layer"]
     a = layer[..., 3]
     m = p["m"]
-    rgb = p["rgb"]
+    rgb_m = p["rgb_m"]
+    x0, y0, x1, y1 = p["x0"], p["y0"], p["x1"], p["y1"]
     mr, mg, mb = p["mr"], p["mg"], p["mb"]
     rx, ry, rw, rh = p["rx"], p["ry"], p["rw"], p["rh"]
     breg = p["breg"]
@@ -210,20 +213,16 @@ def tone_matched_layer(layer_rgba01: np.ndarray, bg_rgb01: np.ndarray) -> np.nda
     sc = p["sc"]
 
     out = layer.copy()
-    # 4) 均值平移 + 范围重映射（只动 alpha>=8 的像素；alpha 一步都没动）
-    l0 = _luma(rgb)
+    # 4) 均值平移 + 范围重映射（只动 alpha>=8 的像素；只在 masked 1D 切片计算以控 4K 内存）
+    l0 = _luma(rgb_m)
     g = np.where(l0 > 1, ((l0 - mLo) * sc + t_lo) / np.where(l0 > 1, l0, 1.0), 1.0)
     shift = np.array([br - mr, bgc - mg, bb - mb]) * TONE_K
-    newrgb = np.empty_like(rgb)
-    for i in range(3):
-        newrgb[..., i] = rgb[..., i] * g + shift[i]
-    stored = _store(newrgb)
-    out[m, :3] = stored[m]
+    newrgb = rgb_m * g[:, None] + shift
+    out[m, :3] = _store(newrgb)
 
     # 5) 边缘羽化：4 邻域有 alpha<8 判边缘；3×3 高斯只降 alpha
-    edge = _edge_mask(a)
-    if edge.any():
-        eys, exs = np.nonzero(edge)
+    eys, exs = _edge_coords(a, x0, y0, x1, y1)
+    if eys.size:
         wgt = np.array([[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]])
         wsum = float(wgt.sum())
         sums = np.zeros(eys.size, dtype=np.float64)
@@ -241,13 +240,37 @@ def tone_matched_layer(layer_rgba01: np.ndarray, bg_rgb01: np.ndarray) -> np.nda
             t = 1.0 - dna.astype(np.float64) / 255.0
             bi_ok = ((dxx >= rx) & (dxx < rx + rw) & (dyy >= ry) & (dyy < ry + rh))
             if bi_ok.any():
-                bx = dxx[bi_ok] - rx
-                by = dyy[bi_ok] - ry
+                ey = dyy[bi_ok]
+                ex = dxx[bi_ok]
+                bx = ex - rx
+                by = ey - ry
                 tt = t[bi_ok, None]
-                cur = out[by, bx, :3].astype(np.float64)
+                # out 按全画布坐标 (ey, ex) 读写，breg 按局部环带偏移 (by, bx) 读
+                cur = out[ey, ex, :3].astype(np.float64)
                 mixed = cur * (1.0 - tt) + breg[by, bx, :] * tt
-                out[by, bx, :3] = _store(mixed)
+                out[ey, ex, :3] = _store(mixed)
     return out.astype(np.float64) / 255.0
+
+
+def _edge_coords(alpha: np.ndarray, x0: int, y0: int, x1: int, y1: int
+                 ) -> tuple[np.ndarray, np.ndarray]:
+    """只在立绘 bbox 切片内定位边缘坐标（等价于全幅 _edge_mask 且零全幅临时数组）。"""
+    h, w = alpha.shape
+    iy0, iy1 = max(1, y0), min(h - 1, y1 + 1)
+    ix0, ix1 = max(1, x0), min(w - 1, x1 + 1)
+    if iy1 <= iy0 or ix1 <= ix0:
+        empty = np.empty(0, dtype=np.intp)
+        return empty, empty
+    core = alpha[iy0:iy1, ix0:ix1] >= TONE_ALPHA_ON
+    if not core.any():
+        empty = np.empty(0, dtype=np.intp)
+        return empty, empty
+    neigh = ((alpha[iy0:iy1, ix0 - 1:ix1 - 1] < TONE_ALPHA_ON) |
+             (alpha[iy0:iy1, ix0 + 1:ix1 + 1] < TONE_ALPHA_ON) |
+             (alpha[iy0 - 1:iy1 - 1, ix0:ix1] < TONE_ALPHA_ON) |
+             (alpha[iy0 + 1:iy1 + 1, ix0:ix1] < TONE_ALPHA_ON))
+    ys_rel, xs_rel = np.nonzero(core & neigh)
+    return ys_rel + iy0, xs_rel + ix0
 
 
 def _edge_mask(alpha: np.ndarray) -> np.ndarray:

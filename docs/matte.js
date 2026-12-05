@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 ForJiang
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 /**
  * J4 — AI 抠图（ISNet-anime + onnxruntime-web），ESM 模块，零框架零构建。
  *
@@ -387,7 +387,7 @@ async function loadOrt(onProgress) {
     await loadScriptOnce(vendorURL('ort.min.js'));
   } catch (e) {
     throw new Error('AI 抠图运行时（onnxruntime-web）加载失败：' + vendorURL('ort.min.js')
-      + '\n请确认 site/vendor/ 下四个文件齐全（ort.min.js / ort-wasm-simd-threaded.mjs /'
+      + '\n请确认 docs/vendor/ 下四个文件齐全（ort.min.js / ort-wasm-simd-threaded.mjs /'
       + ' ort-wasm-simd-threaded.wasm / isnet-anime-q8.onnx，SITE-SPEC §4）。');
   }
   const ort = window.ort;
@@ -412,7 +412,7 @@ async function fetchModel(url, onProgress) {
   }
   if (!r.ok) {
     throw new Error(`模型文件下载失败：${url} → HTTP ${r.status}。`
-      + '请确认 site/vendor/ 下四个文件齐全（SITE-SPEC §4；本站模型随页面分发，正常情况下不该 404）。');
+      + '请确认 docs/vendor/ 下四个文件齐全（SITE-SPEC §4；本站模型随页面分发，正常情况下不该 404）。');
   }
   // ★★ 绝不能按 content-length 预分配：Pages 对 .onnx 发 Content-Encoding: gzip，
   //   头是压缩后的假数字、reader 吐的是解压后的字节，预分配再 set 会 RangeError
@@ -453,6 +453,59 @@ async function fetchModel(url, onProgress) {
   return buf;
 }
 
+const IDB_NAME = 'arcam-matte-cache';
+const IDB_STORE = 'models';
+
+function idbGetModel(key) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined') { resolve(null); return; }
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try { req.result.createObjectStore(IDB_STORE); } catch (e) {}
+      };
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const g = tx.objectStore(IDB_STORE).get(key);
+          g.onsuccess = () => {
+            const v = g.result;
+            try { db.close(); } catch (e) {}
+            if (v instanceof Uint8Array && v.byteLength === MODEL_SIZE) resolve(v);
+            else if (v instanceof ArrayBuffer && v.byteLength === MODEL_SIZE) resolve(new Uint8Array(v));
+            else resolve(null);
+          };
+          g.onerror = () => { try { db.close(); } catch (e) {} resolve(null); };
+        } catch (e) { resolve(null); }
+      };
+    } catch (e) { resolve(null); }
+  });
+}
+
+function idbPutModel(key, buf) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined' || !buf) { resolve(); return; }
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try { req.result.createObjectStore(IDB_STORE); } catch (e) {}
+      };
+      req.onerror = () => resolve();
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(buf, key);
+          tx.oncomplete = () => { try { db.close(); } catch (e) {} resolve(); };
+          tx.onerror = () => { try { db.close(); } catch (e) {} resolve(); };
+        } catch (e) { resolve(); }
+      };
+    } catch (e) { resolve(); }
+  });
+}
+
 /** 幂等拿会话：运行时 + 模型 + InferenceSession 全部懒加载，失败可重试
  *  （cutout.js:498-536：_segSess/_segLoading 缓存 + finally 清 _segLoading）。 */
 function ensureSession(onProgress) {
@@ -461,7 +514,14 @@ function ensureSession(onProgress) {
   _state.loading = (async () => {
     const ort = await loadOrt(onProgress);
     if (!_state.buf) {
-      _state.buf = await fetchModel(vendorURL(MODEL_FILE), onProgress);
+      const cached = await idbGetModel(MODEL_SHA256);
+      if (cached) {
+        onProgress && onProgress(0.91, '使用本地缓存模型…');
+        _state.buf = cached;
+      } else {
+        _state.buf = await fetchModel(vendorURL(MODEL_FILE), onProgress);
+        idbPutModel(MODEL_SHA256, _state.buf);
+      }
     }
     onProgress && onProgress(0.93, '载入模型（建会话）…');
     _state.sess = await ort.InferenceSession.create(_state.buf, {
@@ -500,7 +560,7 @@ export async function arcamMatte(input, onProgress) {
   //   —— file:// 下浏览器会把它连 WASM 一起拦死，报出来的是 ORT 内部错，不如先说人话）
   if (typeof location !== 'undefined' && location.protocol === 'file:') {
     throw new Error('AI 抠图要在 http(s) 下跑（file:// 会拦掉 wasm 的动态 import）。'
-      + '在 site 目录起个静态服务（如 python3 -m http.server）后开 http://localhost:8000/，'
+      + '在 docs 目录起个静态服务（如 python3 -m http.server）后开 http://localhost:8000/，'
       + '或直接用 GitHub Pages 版的页面。');
   }
   // ── DOM 之一：取原图像素（RGB 原图不动，最后只换 alpha） ──

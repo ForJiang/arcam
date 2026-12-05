@@ -155,20 +155,18 @@ def _warp_rect(src01: np.ndarray, lx0: float, ly0: float, rw: float, rh: float,
     对画布每个像素中心做逆旋转 + 逆缩放，双线性采样源（一次重采样、亚像素精度）。
     局部矩形外 / 画布外 → 全透明。
 
-    返回 ``(层, span)``：span = ``(ya0, ya1, xa0, xa1)`` 是**有墨水可能**的
-    画布包围盒（层只写这一块、盒外恒全透明）。:func:`_over` 拿它当扫描范围，
-    4K 画布上不必通读一整幅全零层找 bbox。
+    返回 ``(层, span)``：span = ``(ya0, ya1, xa0, xa1)`` 是**画布包围盒**；
+    返回的 ``层`` 紧致分配为 ``(ya1 - ya0, xa1 - xa0, 4)``（仅包围盒尺寸而非全幅
+    画布，4K 照片上避免为少量立绘像素分配 250MB+ 全零 float64 缓冲），由
+    :func:`_over` / :func:`_apply_layers` 按 ``span`` 写回目标画布。
     """
     h_out, w_out = out_hw
-    out = np.zeros((h_out, w_out, 4), dtype=np.float64)
     if rw <= 0 or rh <= 0:
-        return out, (0, 0, 0, 0)
+        return np.zeros((0, 0, 4), dtype=np.float64), (0, 0, 0, 0)
     sh, sw = src01.shape[:2]
     if sw <= 0 or sh <= 0:
-        return out, (0, 0, 0, 0)
+        return np.zeros((0, 0, 4), dtype=np.float64), (0, 0, 0, 0)
     ca, sa = math.cos(rot), math.sin(rot)
-    # 预乘源只跟源有关、跟块无关：提到循环外算一次（分块 warp 每块都重算就是白烧）
-    src_pm = _premul_source(src01)
     corners = ((lx0, ly0), (lx0 + rw, ly0), (lx0 + rw, ly0 + rh), (lx0, ly0 + rh))
     rxs = [cu + px * ca - py * sa for px, py in corners]
     rys = [cv + px * sa + py * ca for px, py in corners]
@@ -177,7 +175,10 @@ def _warp_rect(src01: np.ndarray, lx0: float, ly0: float, rw: float, rh: float,
     ya0 = max(0, int(math.floor(min(rys))) - 1)
     ya1 = min(h_out, int(math.ceil(max(rys))) + 1)
     if xa1 <= xa0 or ya1 <= ya0:
-        return out, (ya0, ya0, xa0, xa0)
+        return np.zeros((0, 0, 4), dtype=np.float64), (0, 0, 0, 0)
+    # 预乘源只跟源有关、跟块无关：确认包围盒非空后再算
+    src_pm = _premul_source(src01)
+    out = np.zeros((ya1 - ya0, xa1 - xa0, 4), dtype=np.float64)
     lx1 = lx0 + rw                       # 矩形右/下边：循环内是常量，算一次就够
     ly1 = ly0 + rh
     for y0 in range(ya0, ya1, _WARP_CHUNK):
@@ -211,8 +212,8 @@ def _warp_rect(src01: np.ndarray, lx0: float, ly0: float, rw: float, rh: float,
         np.multiply(ly, sh, out=ly)
         np.subtract(ly, 0.5, out=ly)
         np.clip(ly, 0.0, sh - 1.0, out=ly)
-        # 双线性直接写进画布视图：不再要 (n,W,4) 的 warped 全块临时 + concatenate
-        dst = out[y0:y1, xa0:xa1]
+        # 双线性直接写进紧致 span 视图（y0..y1 全局算逆映射坐标，只按 span 偏移落盘）
+        dst = out[y0 - ya0:y1 - ya0]
         _bilinear_rgba_premul(src_pm, lx, ly, dst)
         # 局部矩形外 alpha 置零、alpha=0 处 RGB 清零：两处都就地乘 0/1 掩码。
         # warp 出来的 alpha/RGB 都非负（源 alpha 已 clip 到 [0,1]、权重非负），
@@ -226,29 +227,30 @@ def _over(dst_rgb: np.ndarray, layer_rgba: np.ndarray,
           span: tuple[int, int, int, int] | None = None) -> np.ndarray:
     """canvas source-over：透明浮层盖到不透明底上（Cr = Cs·αs + Cb·(1-αs)）。
 
-    只在浮层**有墨水**（α>0）的包围盒里混合，并就地写回 ``dst_rgb``：
-    盒外 α=0 时公式退化成 ``Cb·1 + Cs·0 = Cb``，逐位等于原底，所以裁出盒子算
-    与整幅算结果相同（3024×4032 随机数据逐位比对过）；而立绘只占画布一小块，
-    整幅乘加在手机照片（3024×4032 float64 ≈ 291 MB/通道组）上是纯浪费 ——
-    实测单次 1189 ms → 118 ms。``dst_rgb`` 必须是调用方私有的副本
-    （:func:`composite_sprite` 传的是 :func:`_to_float01` 的返回值，契约上
-    就是新数组）。
-
-    ``span`` = ``(ya0, ya1, xa0, xa1)``：可选的**墨水搜索范围**。warp 出来的层
-    在 span 外 alpha 恒 0（:func:`_warp_rect` 只写自己那块包围盒），把扫描限制
-    在 span 里逐位相同，而 4K 画布上不必通读一整幅 265 MB 的全零层。
+    兼容全幅 ``(H,W,4)`` 层与 :func:`_warp_rect` 产出的紧致 ``span`` 尺寸层；
+    只在有墨水（α>0）的子包围盒内就地写回 ``dst_rgb``，数值与整幅算逐位一致。
     """
     if span is None:
         span = (0, layer_rgba.shape[0], 0, layer_rgba.shape[1])
     ya0, ya1, xa0, xa1 = span
-    ys, xs = np.nonzero(layer_rgba[ya0:ya1, xa0:xa1, 3] > 0.0)
+    if ya1 <= ya0 or xa1 <= xa0 or layer_rgba.size == 0:
+        return dst_rgb
+    sh, sw = ya1 - ya0, xa1 - xa0
+    if layer_rgba.shape[0] == sh and layer_rgba.shape[1] == sw:
+        sub = layer_rgba
+    else:
+        sub = layer_rgba[ya0:ya1, xa0:xa1]
+    ys, xs = np.nonzero(sub[..., 3] > 0.0)
     if ys.size == 0:
         return dst_rgb
-    y0, y1 = ya0 + int(ys.min()), ya0 + int(ys.max()) + 1
-    x0, x1 = xa0 + int(xs.min()), xa0 + int(xs.max()) + 1
+    ly0, ly1 = int(ys.min()), int(ys.max()) + 1
+    lx0, lx1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = ya0 + ly0, ya0 + ly1
+    x0, x1 = xa0 + lx0, xa0 + lx1
     box = (slice(y0, y1), slice(x0, x1))
-    a = layer_rgba[box][..., 3:4]
-    dst_rgb[box] = dst_rgb[box] * (1.0 - a) + layer_rgba[box][..., 0:3] * a
+    patch = sub[ly0:ly1, lx0:lx1]
+    a = patch[..., 3:4]
+    dst_rgb[box] = dst_rgb[box] * (1.0 - a) + patch[..., 0:3] * a
     return dst_rgb
 
 

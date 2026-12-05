@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 ForJiang <https://github.com/ForJiang>
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 /**
  * 3D 立绘运行时（MMD：浏览器直读 .zip / .pmx，或导入烘好的 .glb）。
  *
@@ -152,8 +152,7 @@ window.ARCAM_MMD = (function () {
         }
         const gl = await import('./mmd/loaders/GLTFLoader.js');
         GLTFLoader = gl.GLTFLoader;
-        // PMX 那条线的解析器（mmdparser.js）走 loadParser() 现拉；装配统一用
-        // 官方 @moeru/three-mmd 的 MMDLoader（见 buildFromPackage）。
+        // 装配与解析统一使用官方 @moeru/three-mmd 的 MMDLoader（自带 PmxReader/PmdReader）。
       }
       buildScene();
       ready = true;
@@ -335,31 +334,54 @@ window.ARCAM_MMD = (function () {
     return out;
   }
 
-  // ── 浏览器直读 PMX（不用 Blender 烘 GLB）────────────────────────────
-  // 一条链：zip（或文件夹）→ 找 .pmx → mmd-parser 解 → 官方 MMDLoader 装配。
-  // ⚠ mmd-parser 是**普通 script**（UMD，挂到 window.MMDParser 上），所以用注入 <script> 拉，
-  //   不能 import。它的许可 MIT（原来就是 three 官方 MMDLoader 用的那个解析器）。
-  // ⚠ v1.5.0 审计备注：官方 three-mmd 捆绑包里自带完整的 PmxReader/PmdReader
-  //   （index.js:1217/413，ParseAsync 自解析），并不读 window.MMDParser ——
-  //   也就是说这次注入目前没有消费者。先留着（删它要连 mmd/libs/mmdparser.js
-  //   一起删，而那条路没有真模型 E2E 可验），记为待清理项。
-  let MMDParser = null, parserScriptP = null;
-  function loadParser() {
-    if (window.MMDParser) { MMDParser = window.MMDParser; return Promise.resolve(MMDParser); }
-    if (parserScriptP) return parserScriptP;
-    parserScriptP = new Promise((res, rej) => {
-      const s = document.createElement('script');
-      s.src = SELF_DIR + 'mmd/libs/mmdparser.js';
-      s.onload = () => { MMDParser = window.MMDParser; MMDParser ? res(MMDParser) : rej(new Error(T('mmd.parserNoHook', 'mmdparser.js 载入了但没挂到 window.MMDParser'))); };
-      s.onerror = () => rej(new Error(T('mmd.parser404', '拉不到 ./mmd/libs/mmdparser.js')));
-      document.head.appendChild(s);
+  // ── WebGL 资源释放（切模/清空时回收几何体、材质、纹理显存）────────────
+  const _MAT_TEX_KEYS = [
+    'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap',
+    'alphaMap', 'aoMap', 'bumpMap', 'specularMap', 'envMap',
+    'gradientMap', 'matcap', 'lightMap',
+  ];
+  function disposeMaterial(mat) {
+    if (!mat) return;
+    const keepEnvTex = envRT && envRT.texture;
+    for (const k of _MAT_TEX_KEYS) {
+      const tex = mat[k];
+      if (tex && tex !== keepEnvTex && tex !== envTex && typeof tex.dispose === 'function') {
+        try { tex.dispose(); } catch (e) {}
+      }
+    }
+    if (mat.uniforms) {
+      for (const uk of Object.keys(mat.uniforms)) {
+        const u = mat.uniforms[uk];
+        const v = u && u.value;
+        if (v && v !== keepEnvTex && v !== envTex && typeof v.dispose === 'function') {
+          try { v.dispose(); } catch (e) {}
+        }
+      }
+    }
+    if (typeof mat.dispose === 'function') {
+      try { mat.dispose(); } catch (e) {}
+    }
+  }
+  function disposeRoot(obj) {
+    if (!obj) return;
+    obj.traverse(o => {
+      if (o.geometry && typeof o.geometry.dispose === 'function') {
+        try { o.geometry.dispose(); } catch (e) {}
+      }
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) disposeMaterial(m);
+      }
+      if (o.skeleton && o.skeleton.boneTexture && typeof o.skeleton.boneTexture.dispose === 'function') {
+        try { o.skeleton.boneTexture.dispose(); } catch (e) {}
+      }
     });
-    return parserScriptP;
   }
 
+  // ── 浏览器直读 PMX（官方 MMDLoader 自解析并装配）────────────────────
   /** zip（或文件夹）→ 找出主 .pmx → 解析 → 建 three 对象 */
   async function buildFromPackage(bytes, kind, onProgress, dirFiles, pmxIdx) {
-    const [zipMod] = await Promise.all([import('./mmd/zipread.js'), loadParser(), init()]);
+    const [zipMod] = await Promise.all([import('./mmd/zipread.js'), init()]);
     let pkg = null, pmxBytes = null, pmxName = '';
     // ★ 一个文件夹（或 zip）里常有**好几个** pmx：角色本体 + 武器 + 部件，贴图全堆在一起。
     //   以前我"挑最大的那个"是在替用户瞎猜（那个文件夹里挑中的可能正是镰刀）——
@@ -404,9 +426,18 @@ window.ARCAM_MMD = (function () {
     // 贴图请求命中记录（自检窗口 window.__texHit 就是这一份）：装配完后按它算
     // "包里缺几张贴图"，所以声明必须在 try 之外。
     let texHit = [];
+    let pmxUrl = null;
+    const blobs = new Map();
+    let texUrlsRevoked = false;
+    let blobTimer = 0;
+    const revokeTexUrls = () => {
+      if (texUrlsRevoked) return;
+      texUrlsRevoked = true;
+      if (blobTimer) { clearTimeout(blobTimer); blobTimer = 0; }
+      for (const u of blobs.values()) { try { URL.revokeObjectURL(u); } catch (e) {} }
+    };
     try {
       const { MMDLoader } = await import(SELF_DIR + 'mmd/three-mmd/index.js');
-      const blobs = new Map();
       if (pkg) {
         for (const [k, e] of pkg) {
           if (!/\.(png|jpe?g|tga|bmp|gif|webp|spa|sph)$/i.test(k)) continue;
@@ -439,7 +470,9 @@ window.ARCAM_MMD = (function () {
         const tBlob = await new Promise(res => tc.toBlob(res, 'image/png'));
         if (tBlob) blobs.set(tkey, URL.createObjectURL(tBlob));
       }
+      const totalBlobs = blobs.size;
       const mgr = new THREE.LoadingManager();
+      mgr.onLoad = revokeTexUrls;
       // 自检用：记下每一次贴图请求**有没有命中我造的 blob**。
       // ⚠ 没有这个记录，"toon01.bmp 到底走没走到我造的那张"就只能靠猜 —— 上一轮就是因此分不清
       //   "修复没生效" 和 "指标看不见"。真机/自检里看 window.__texHit 即可。
@@ -452,7 +485,7 @@ window.ARCAM_MMD = (function () {
         if (texHit.length > 120) texHit.shift();
         return hit || u;
       });
-      const pmxUrl = URL.createObjectURL(new Blob([ab], { type: 'application/octet-stream' }));
+      pmxUrl = URL.createObjectURL(new Blob([ab], { type: 'application/octet-stream' }));
       const mmd = await new MMDLoader(mgr).loadAsync(pmxUrl);
       const root2 = mmd.skinnedMesh || mmd.mesh || mmd;
       if (root2 && root2.isObject3D) {
@@ -467,24 +500,28 @@ window.ARCAM_MMD = (function () {
         });
         built = {
           root: root2, height: 0,
-          stats: { tris: Math.round(nt), bones: nb, morphs: nm2, materials: 0, textures: blobs.size },
-          texOk: blobs.size, texMiss: 0, official: mmd,
+          stats: { tris: Math.round(nt), bones: nb, morphs: nm2, materials: 0, textures: totalBlobs },
+          texOk: totalBlobs, texMiss: 0, official: mmd,
         };
         // ★ 贴图账要按**真实请求**记：texHit 里 hit=false 的就是"包里没有这张贴图"
         //   （恒填 0 会让「贴图只找到 X/Y 张」的告警在官方路径上永远不可能触发，
         //    白模了也没人告诉你为什么）。
         const missCount = texHit.filter(t => !t.hit).length;
         built.texMiss = missCount;
-        built.texOk = Math.max(0, blobs.size - missCount);
+        built.texOk = Math.max(0, totalBlobs - missCount);
         // ⚠ 官方装配出来的网格要自己挂进我的阴影系统：不设 castShadow 就会"影子开关没差别"。
         //    frustumCulled=false：蒙皮网格的包围盒算不准，镜头一转整块消失过。
         root2.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
-        setTimeout(() => { for (const u of blobs.values()) { try { URL.revokeObjectURL(u); } catch (e) {} }
-                           try { URL.revokeObjectURL(pmxUrl); } catch (e) {} }, 60000);
+        if (!texUrlsRevoked) blobTimer = setTimeout(revokeTexUrls, 15000);
+      } else {
+        revokeTexUrls();
       }
     } catch (err) {
+      revokeTexUrls();
       console.warn('[MMD] 官方 MMDLoader 装配失败：', err);
       built = null;
+    } finally {
+      if (pmxUrl) { try { URL.revokeObjectURL(pmxUrl); } catch (e) {} }
     }
     if (!built) throw new Error(T('mmd.assembleFail', '模型装配失败（官方 MMDLoader 没跑通）—— 把控制台里的报错发我。'));
     onProgress && onProgress(1, 0, 0);
@@ -531,8 +568,9 @@ window.ARCAM_MMD = (function () {
       } else {
         const url = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));
         const gltf = await new Promise((res, rej) =>
-          new GLTFLoader().load(url, res, null, rej));
-        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 30000);
+          new GLTFLoader().load(url, res, null, rej)).finally(() => {
+          try { URL.revokeObjectURL(url); } catch (e) {}
+        });
         newRoot = gltf.scene;
         const ud = newRoot.userData || {};
         const asm = (gltf.parser && gltf.parser.json && gltf.parser.json.scenes
@@ -543,7 +581,7 @@ window.ARCAM_MMD = (function () {
       }
 
       // ── 收编：清索引 → 挂上 → 重建（两条路径共用这一段）──
-      if (root) { scene.remove(root); root = null; }
+      if (root) { scene.remove(root); disposeRoot(root); root = null; }
       bones.clear(); restQ.clear(); boneByKey.clear();
       root = newRoot;
       let tris = 0, nb = 0, nm = 0, nmats = 0;
@@ -1042,7 +1080,14 @@ window.ARCAM_MMD = (function () {
       droppedPmx.add(pkgPmx[i].name);
       // 删完还剩几个：删的是当前那个就往回退一个，否则维持原选择
       const rest = pkgPmx.length - 1;
-      if (!rest) { lastLoad = null; pkgPmx = []; return Promise.resolve(false); }
+      if (!rest) {
+        if (root) { scene.remove(root); disposeRoot(root); root = null; }
+        bones.clear(); restQ.clear(); boneByKey.clear();
+        lastLoad = null; pkgPmx = []; srcName = ''; poses = null; appliedPose = -1;
+        stats.tris = 0; stats.bones = 0; stats.morphs = 0; stats.poses = 0;
+        if (postCtx && post) postCtx.clearRect(0, 0, post.width, post.height);
+        return Promise.resolve(false);
+      }
       const next = Math.min(i, rest - 1);
       return load(lastLoad.src, null, next);
     },

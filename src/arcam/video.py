@@ -361,7 +361,8 @@ def load_track(path: str | Path) -> PoseTrack:
         kwargs[name] = _text_or(data, name, "轨道顶层", str(defaults[name]))
     for name in ("shadow", "grain", "sample_light"):
         kwargs[name] = _bool_or(data, name, "轨道顶层", bool(defaults[name]))
-    for name in ("shadow_az", "shadow_opacity", "grain_scale"):
+    kwargs["shadow_az"] = _num_or(data, "shadow_az", "轨道顶层", float(defaults["shadow_az"]))
+    for name in ("shadow_opacity", "grain_scale"):
         kwargs[name] = _nonneg(_num_or(data, name, "轨道顶层", float(defaults[name])),
                                name, "轨道顶层")
 
@@ -401,7 +402,8 @@ def load_track(path: str | Path) -> PoseTrack:
             key_kwargs[name] = _opt_num(raw, name, where)
         for name in ("shadow", "grain", "sample_light"):
             key_kwargs[name] = _opt_bool(raw, name, where)
-        for name in ("shadow_az", "shadow_opacity", "grain_scale"):
+        key_kwargs["shadow_az"] = _opt_num(raw, "shadow_az", where)
+        for name in ("shadow_opacity", "grain_scale"):
             value = _opt_num(raw, name, where)
             if value is not None:
                 value = _nonneg(value, name, where)
@@ -705,15 +707,19 @@ def _write_gif(frame_paths: list[Path], path: Path, fps: float) -> None:
     # 帧延时（毫秒）。取整走 js_round（项目统一口径：平分向 +∞，不用内置 round
     # 的银行家舍入）。GIF 自身以 1/100 s 为单位、PIL 会再量化一次，所以这里
     # 差 1 ms 不影响成品（实测 fps=8 → 125 ms → 落盘 12 cs = 120 ms）。
-    duration_ms = max(20, js_round(1000.0 / max(fps, 0.001)))
-    frames: list[Image.Image] = []
-    for p in frame_paths:
-        with Image.open(p) as im:
-            frames.append(im.convert("RGB").quantize(colors=256, method=Image.FASTOCTREE))
-    if not frames:
+    if not frame_paths:
         return
-    frames[0].save(path, format="GIF", save_all=True, append_images=frames[1:],
-                   duration=duration_ms, loop=0, optimize=False)
+    duration_ms = max(20, js_round(1000.0 / max(fps, 0.001)))
+
+    def _quantized_iter():
+        for p in frame_paths[1:]:
+            with Image.open(p) as im:
+                yield im.convert("RGB").quantize(colors=256, method=Image.FASTOCTREE)
+
+    with Image.open(frame_paths[0]) as first_im:
+        first_q = first_im.convert("RGB").quantize(colors=256, method=Image.FASTOCTREE)
+    first_q.save(path, format="GIF", save_all=True, append_images=_quantized_iter(),
+                 duration=duration_ms, loop=0, optimize=False)
 
 
 def _open_mp4(path: Path, fps: float):
@@ -781,7 +787,8 @@ def render_track(bg_source: str | Path | np.ndarray, track: PoseTrack,
         if value is not None:
             if not math.isfinite(value):
                 raise ValueError(f"{name} 必须是有限数，得到 {value}")
-            _nonneg(float(value), name, "render_track 参数")
+            if name != "shadow_az":
+                _nonneg(float(value), name, "render_track 参数")
     if char_rgba01 is None:
         raise ValueError("渲染需要一张立绘（RGBA）")
     problems = track_issues(track)

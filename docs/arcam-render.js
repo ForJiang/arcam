@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 ForJiang
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 /* arcam-render.js — 立绘落位合成与 scene.json 配方（canvas 侧，五个导出）。
  *
  * 逐字移植 src/arcam/sprite.py（contact_shadow_layer / composite_sprite）、
@@ -154,6 +154,37 @@ function pixelsOf(img) {
   g.drawImage(img, 0, 0, w, h);
   const id = g.getImageData(0, 0, w, h);
   return { data: id.data, width: w, height: h };
+}
+
+/** 仅读取采光框整数覆盖区域的 RGBA 像素（避免 4K 全幅 getImageData 分配 288MB Float64）。 */
+function sampleRegionPixels(full, region) {
+  if (region && full && typeof full.getContext === 'function') {
+    const W = Math.trunc(Number(full.width));
+    const H = Math.trunc(Number(full.height));
+    const g = full.getContext('2d');
+    if (W > 0 && H > 0 && g && typeof g.getImageData === 'function') {
+      const ix0 = Math.max(0, Math.floor(region.x));
+      const iy0 = Math.max(0, Math.floor(region.y));
+      const ix1 = Math.min(W, Math.ceil(region.x + region.w));
+      const iy1 = Math.min(H, Math.ceil(region.y + region.h));
+      const cw = ix1 - ix0, ch = iy1 - iy0;
+      if (cw > 0 && ch > 0 && region.x >= ix0 && region.y >= iy0
+          && region.x + region.w <= ix1 && region.y + region.h <= iy1) {
+        const id = g.getImageData(ix0, iy0, cw, ch);
+        if (id && id.data && id.data.length === cw * ch * 4) {
+          return {
+            data: id.data,
+            width: cw,
+            height: ch,
+            region: { x: region.x - ix0, y: region.y - iy0, w: region.w, h: region.h },
+          };
+        }
+      }
+    }
+  }
+  const px = pixelsOf(full);
+  if (px === null) return null;
+  return { data: px.data, width: px.width, height: px.height, region: region };
 }
 
 /* ─────────────────────── toFixed 的 Python 等价 ─────────────────────── */
@@ -398,6 +429,10 @@ function normalizeParams(params) {
     charScale: numOr(p.charScale, DEFAULT_CHAR_SCALE),
     rotBasis: (p.rotBasis === undefined || p.rotBasis === null) ? 'world' : String(p.rotBasis),
     sizePct: numOr(p.sizePct, 60.0),
+    freeP: [
+      numOr(Array.isArray(p.freeP) && p.freeP.length >= 2 ? p.freeP[0] : p.freeU, 0.5),
+      numOr(Array.isArray(p.freeP) && p.freeP.length >= 2 ? p.freeP[1] : p.freeV, 0.6),
+    ],
     edgeBar: Math.trunc(numOr(p.edgeBar, 0)),
     ambient: p.ambient === undefined ? null : p.ambient,
     charName: (p.charName === undefined || p.charName === null) ? DEFAULT_CHAR_NAME : String(p.charName),
@@ -441,6 +476,7 @@ function placementFor(charImg, subj, cam, p, rect) {
     charScale: p.charScale,
     rotBasis: p.rotBasis,
     sizePct: p.sizePct,
+    freeP: p.freeP,
     edgeBar: p.edgeBar,
     rect: rect,
   });
@@ -475,12 +511,13 @@ function sampleLight(full, charImg, subj, cam, p, rect) {
     charScale: p.charScale,
     rotBasis: p.rotBasis,
     sizePct: p.sizePct,
+    freeP: p.freeP,
     edgeBar: p.edgeBar,
     rect: rect,
   });
-  const px = pixelsOf(full);
-  if (px === null) return null;
-  return measureRegion(px.data, px.width, px.height, region, 32);
+  const cropped = sampleRegionPixels(full, region);
+  if (cropped === null) return null;
+  return measureRegion(cropped.data, cropped.width, cropped.height, cropped.region, 32);
 }
 
 /** 立绘像素过一遍 bakeLit 写成新画布（sample 为 null 时原样返回 charImg）。
@@ -565,9 +602,9 @@ export function composeShot(photoCanvas, charImg, subj, cam, params) {
   if (photoCanvas !== null && photoCanvas !== undefined) {
     g.drawImage(photoCanvas, 0, 0, W, H);
   }
-  // ③ 采光：照片路径且 light 开着才量（Python _engine 的 sample_light 门）
+  // ③ 采光：调用方已给 p.sample 则复用，否则照片路径且 light 开着才量（Python _engine 的 sample_light 门）
   const sample = (photoCanvas !== null && photoCanvas !== undefined && p.light)
-    ? sampleLight(full, charImg, subj, cam, p, rect)
+    ? (p.sample !== null ? p.sample : sampleLight(full, charImg, subj, cam, p, rect))
     : null;
   // ④ 画立绘（先阴影后图）。params.charDraw 是 3D 层的挂钩点（FEATURE-SPEC §5）：
   //    给了就用它画（mmd.js 的 WebGL 层），返回的落位对象仍进 scene.json；

@@ -5,9 +5,9 @@
 > `backdrop-filter` 0、`玻璃拟` 0、`hero` 0、`font-family` 0 —— 即原始 JSONL 里
 > **没有任何一句 CSS/HTML/字体文本**。本文所有 token 改从该会话**自身持久化下来的内容**
 > 还原，逐条给了可复核位置：
-> 1. 会话索引记录（含会话正文 73019 字符）`/Users/jianghaoda/.zcode/v2/tasks-index.sqlite`
+> 1. 会话索引记录（含会话正文 73019 字符）`~/.zcode/v2/tasks-index.sqlite`
 >    → `tasks.searchable_text WHERE task_id='sess_0312ae9e-b22d-4cc1-9d8e-2f679a7a4f41'`；
-> 2. 该会话的工具结果 artifacts `/Users/jianghaoda/.zcode/cli/artifacts/sess_0312ae9e-b22d-4cc1-9d8e-2f679a7a4f41/`
+> 2. 该会话的工具结果 artifacts `~/.zcode/cli/artifacts/sess_0312ae9e-b22d-4cc1-9d8e-2f679a7a4f41/`
 >    （304 个 json，含 `webui/index.html`、`webui/simple.html`、`forjiang-crypto-pages/index.html`
 >    的 beforeContent 快照与 createdAt 时间戳）；
 > 3. 上述三个 HTML 的**最终落盘文件**（当前状态）。

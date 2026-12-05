@@ -46,6 +46,7 @@ import base64
 import binascii
 import difflib
 import io
+import ipaddress
 import json
 import math
 import sys
@@ -121,7 +122,8 @@ _MIME_TYPES = {
 PARAM_DEFAULTS: dict = {
     "x": 0.0, "d": 4.0, "h": 1.6, "hp": 1.65, "feq": 23.0, "pitch": 0.0, "roll": 0.0,
     "shot": "全身", "char_scale": 1.0, "frame": "满幅", "rot_basis": "world",
-    "mode": "ground", "size_pct": 60.0, "edge_bar": 0, "tone": False,
+    "mode": "ground", "size_pct": 60.0, "edge_bar": 0,
+    "free_u": 0.5, "free_v": 0.6, "tone": False,
     "light": True, "grain": True, "shadow": True,
     "shadow_az": 0.0, "shadow_opacity": 1.0, "grain_scale": 1.0,
     "base_only": False,
@@ -139,6 +141,8 @@ _NUM_SPECS: dict[str, tuple[str, str | None]] = {
     "roll": ("滚转角（度，画面顺时针）", None),
     "char_scale": ("立绘倍率（只乘投影跨度）", "positive"),
     "size_pct": ("自由模式立绘占画面高度百分比", "positive"),
+    "free_u": ("自由模式横向位置（0–1，图心归一化）", None),
+    "free_v": ("自由模式纵向位置（0–1，图心归一化）", None),
     "shadow_az": ("阴影光线方位角（度，0=正落脚下）", None),
     "shadow_opacity": ("阴影浓度倍率", "nonnegative"),
     "grain_scale": ("颗粒强度倍率（1.0=原版）", "nonnegative"),
@@ -352,6 +356,16 @@ class WebServer(ThreadingHTTPServer):
             pass                 # 无桌面环境（SSH/容器）不致命
 
 
+def _is_loopback_host(host: str) -> bool:
+    h = (host or "").strip().lower()
+    if h in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
 def make_server(host: str, port: int, *, open_browser: bool = True) -> ThreadingHTTPServer:
     """起一个（尚未 serve 的）本地网页服务；``port=0`` 时内核分配临时端口。
 
@@ -396,7 +410,12 @@ def main(argv: list[str] | None = None) -> int:
     # flush=True：启动器（.command/.bat）常把输出重定向到日志或管道，Python 对
     # 非终端的 stdout 是块缓冲 —— 不 flush 的话用户/上游脚本读不到启动行
     print(f"AR 取景器网页服务已启动：http://{host}:{port}/", flush=True)
-    print("仅监听本机回环；照片/立绘/深度只在内存，Ctrl-C 后全部清空。", flush=True)
+    if _is_loopback_host(host):
+        print("仅监听本机回环；照片/立绘/深度只在内存，Ctrl-C 后全部清空。", flush=True)
+    else:
+        print(f"警告：当前监听非回环地址 {host}；本服务无账号/鉴权，请勿暴露到不可信网络。",
+              file=sys.stderr, flush=True)
+        print("照片/立绘/深度只在内存，Ctrl-C 后全部清空。", flush=True)
     if not args.no_open:
         print("正在打开浏览器；没反应就手动贴上面的地址。", flush=True)
     try:
@@ -726,7 +745,8 @@ def _compose(store: Store, params: dict, explicit: set, scale: float = 1.0,
               sample_light=params["light"],
               shadow_az=params["shadow_az"], shadow_opacity=params["shadow_opacity"],
               grain_scale=params["grain_scale"],
-              shot=params["shot"], edge_bar=params["edge_bar"])
+              shot=params["shot"], edge_bar=params["edge_bar"],
+              free_p=(params["free_u"], params["free_v"]))
 
     depth = None
     cam_eff, subj_eff, env = cam, subj, None
@@ -747,7 +767,7 @@ def _compose(store: Store, params: dict, explicit: set, scale: float = 1.0,
                                                shot=params["shot"])
         # 把 effective 值全量显式喂回去：compose_shot 内部再合并一次得到同一结果
         # （cli.cmd_render 同款两遍合并），scene 记的也就是这一遍实际落位的值
-        kw.update(depth=depth, env_overrides={
+        kw.update(depth=depth, env=env, env_overrides={
             "h": cam_eff.height_m, "pitch": cam_eff.pitch_deg,
             "roll": cam_eff.roll_deg, "d": subj_eff.distance_m,
             "x": subj_eff.lateral_m})
@@ -797,6 +817,7 @@ def _scene_placement(char01: np.ndarray | None, subj: Subject, cam: Camera,
     if params["mode"] == "free":
         return current_placement(char01, subj, cam, mode="free",
                                  size_pct=params["size_pct"],
+                                 free_p=(params["free_u"], params["free_v"]),
                                  edge_bar=params["edge_bar"],
                                  rot_basis=params["rot_basis"],
                                  rect=frame_rect(params["frame"], cam.width, cam.height))
@@ -1139,10 +1160,31 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- POST ----
 
+    def _check_origin(self) -> None:
+        """拒绝带外源 Origin 头的跨站 POST（无 Origin 时放行以便本地工具/curl 调用）。"""
+        origin = self.headers.get("Origin")
+        if origin is None or not origin.strip():
+            return
+        parsed = urllib.parse.urlsplit(origin.strip())
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise ApiError(403, f"拒绝跨源请求（Origin: {origin}）",
+                           "仅允许本机同源页面调用 /api/*")
+        host_l = parsed.hostname.lower()
+        bound = str(self.server.server_address[0]).lower()
+        hdr_host = (self.headers.get("Host") or "").strip().lower()
+        if (host_l in {"127.0.0.1", "localhost", "::1"}
+                or (bound not in ("0.0.0.0", "::", "") and host_l == bound)
+                or (bound in ("0.0.0.0", "::") and hdr_host
+                    and parsed.netloc.lower() == hdr_host)):
+            return
+        raise ApiError(403, f"拒绝跨源请求（Origin: {origin}）",
+                       "仅允许本机同源页面调用 /api/*")
+
     def do_POST(self) -> None:
         self._body_read = False
         expected = self._expected_length()
         try:
+            self._check_origin()
             path = urllib.parse.urlsplit(self.path).path
             if path == "/api/upload":
                 self._api_upload()

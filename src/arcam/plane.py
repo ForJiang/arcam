@@ -314,18 +314,21 @@ def fit_ground_plane(frame: LiDARFrame, *, max_slope_deg: float = 60.0,
 def depth_stats(frame: LiDARFrame, plane: GroundPlane) -> DepthStats:
     """深度帧统计（E5：CLI 报告 + scene 诊断；LIDAR-SPEC §3，附加便捷函数）。
 
-    ``coverage`` = 有效像素（finite 且 > 0）比例；``inlier_ratio`` =
-    ``plane.inliers`` / 有效像素数（与 :class:`GroundPlane` 同口径——fit 的抽样子集，
-    故 ratio 是**子集内点比例**，全幅内点比例需另行统计）。附加函数而非契约签名，
-    供 CLI/compose 复用；契约冻结的只是 :class:`DepthStats` 数据类本身。
+    ``coverage`` = 原深度图有效像素（finite 且 > 0）比例；``inlier_ratio`` =
+    ``plane.inliers`` / 子采样有效像素数（与 :func:`fit_ground_plane` 使用的
+    :func:`_strided_frame` 同口径，避免 >40 万像素大图分母大 ``stride²`` 倍而失真）。
+    附加函数而非契约签名，供 CLI/compose 复用；契约冻结的只是 :class:`DepthStats`。
     """
     depth = np.asarray(frame.depth_m, dtype=np.float64)
     if depth.ndim != 2:
         raise ValueError(f'期望 (H,W) 深度图，得到形状 {depth.shape}')
     valid = np.isfinite(depth) & (depth > 0.0)
-    total = int(valid.sum())
     coverage = float(valid.mean()) if valid.size else 0.0
-    inlier_ratio = float(plane.inliers) / float(total) if total else 0.0
+    sub = _strided_frame(frame)
+    sub_depth = np.asarray(sub.depth_m, dtype=np.float64)
+    sub_valid = np.isfinite(sub_depth) & (sub_depth > 0.0)
+    sub_total = int(sub_valid.sum())
+    inlier_ratio = float(plane.inliers) / float(sub_total) if sub_total else 0.0
     return DepthStats(coverage=coverage, inlier_ratio=inlier_ratio)
 
 

@@ -500,3 +500,22 @@ def test_cli_render_depth_missing_file(tmp_path: Path) -> None:
     code = main(['render', str(photo), str(char), '-o', str(tmp_path / 'o.png'),
                  '--depth', str(tmp_path / 'nope.npy')])
     assert code == 1
+
+
+def test_precomputed_env_skips_double_ransac(monkeypatch) -> None:
+    """传入预计算 env 时 compose_shot 不得重跑 fit_ground_plane（P-01）。"""
+    import arcam.plane as plane_mod
+
+    frame, _ = synth_depth()
+    env = _lidar_env(frame)
+    calls: list[int] = []
+    real_fit = plane_mod.fit_ground_plane
+
+    def spy_fit(fr, *a, **kw):
+        calls.append(1)
+        return real_fit(fr, *a, **kw)
+
+    monkeypatch.setattr(plane_mod, "fit_ground_plane", spy_fit)
+    auto = compose_shot(BG, CHAR, SUBJ, CAM, frame_key='满幅', depth=frame, env=env)
+    assert calls == [], "传入 env 后仍重复跑了 fit_ground_plane"
+    assert auto.env == env

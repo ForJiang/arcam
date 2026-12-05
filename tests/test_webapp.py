@@ -485,6 +485,18 @@ class TestRender:
         assert payload["scene"]["edge"] == {"bar": 2, "rotationLocked": True}
         assert decode_data_uri(payload["image"]).size == (96, 96)
 
+    def test_free_u_v_moves_character_and_scene(self, server, uploaded):
+        """free_u/free_v 透传到合成与 scene.json（F-02 自由模式拖放落位回归）。"""
+        base_p = {**FULL_PARAMS, "mode": "free", "edge_bar": 0, "free_u": 0.5, "free_v": 0.6}
+        moved_p = {**base_p, "free_u": 0.25, "free_v": 0.35}
+        st1, _, r1 = post_json(uploaded, "/api/render", {"params": base_p, "scale": 1.0})
+        st2, _, r2 = post_json(uploaded, "/api/render", {"params": moved_p, "scale": 1.0})
+        assert st1 == 200 and st2 == 200
+        d1, d2 = json.loads(r1), json.loads(r2)
+        assert d1["scene"]["character"]["centerPixel"] != d2["scene"]["character"]["centerPixel"]
+        assert d2["scene"]["character"]["centerPixel"] == [48.0, 89.6]
+        assert d1["image"] != d2["image"]
+
 
 class TestParamsValidation:
     @pytest.mark.parametrize("bad,hint_key", [
@@ -1945,6 +1957,71 @@ class TestWebCommandServe:
             assert opened == [srv.url]
         finally:
             srv.server_close()
+
+    def test_main_non_loopback_warns_on_stderr(self, capsys, monkeypatch):
+        import arcam.webapp as webapp
+
+        class _FakeWildcardServer:
+            server_address = ("0.0.0.0", 8765)
+
+            def serve_forever(self, poll_interval=0.5):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+
+        monkeypatch.setattr(webapp, "make_server",
+                            lambda *a, **k: _FakeWildcardServer())
+        assert webapp.main(["--host", "0.0.0.0", "--no-open"]) == 0
+        captured = capsys.readouterr()
+        assert "非回环" in captured.err and "0.0.0.0" in captured.err
+        assert "仅监听本机回环" not in captured.out
+
+
+class TestPostOriginGuard:
+    """跨源 POST 防护：外源 Origin 拒 403 且保 keep-alive，无 Origin / 本机 Origin 放行。"""
+
+    def test_foreign_and_null_origin_rejected_with_keepalive(self, server):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", _port(server), timeout=10)
+        try:
+            for bad_origin in ("https://evil.example", "null"):
+                body = b'{"x":0}'
+                conn.request("POST", "/api/render", body=body, headers={
+                    "Content-Type": "application/json",
+                    "Origin": bad_origin,
+                })
+                resp = conn.getresponse()
+                raw = resp.read()
+                assert resp.status == 403, f"{bad_origin} -> {resp.status}: {raw!r}"
+                data = json.loads(raw)
+                assert data["ok"] is False and "Origin" in data["error"]
+
+            # 被 _check_origin 拦截后 _drain_body 必须仍吃掉请求体，keep-alive 下一条正常
+            conn.request("GET", "/healthz")
+            health = conn.getresponse()
+            health_raw = health.read()
+            assert health.status == 200 and json.loads(health_raw)["ok"] is True
+        finally:
+            conn.close()
+
+    def test_loopback_and_absent_origin_allowed(self, server, uploaded):
+        import http.client
+        port = _port(server)
+        for origin in (None, f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                headers = {"Content-Type": "application/json"}
+                if origin is not None:
+                    headers["Origin"] = origin
+                conn.request("POST", "/api/render", body=b'{"params":{},"scale":0.25}',
+                             headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                assert resp.status == 200, f"origin={origin} -> {resp.status}: {raw!r}"
+                assert json.loads(raw)["ok"] is True
+            finally:
+                conn.close()
 
     def test_open_browser_failure_is_not_fatal(self, monkeypatch):
         """无桌面环境（SSH/容器）webbrowser.open 抛错也不许把服务起崩。"""

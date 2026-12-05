@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 ForJiang
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // 实时相机层 —— index.html:3899-4037 的浏览器侧移植（FEATURE-SPEC §4）。
 // docs（Pages）版：与 webui 版逐字同源（仅本行抬头注释不同）；快门帧由调用方
 // 直接收（app.js 的 bindLive：arcamLive.shoot() → toBlob → setPhoto(File)），
@@ -105,6 +105,14 @@
     live.active = false;
     var video = $("cam-video");
     if (video) { video.srcObject = null; video.hidden = true; }
+    if (live.turn) {
+      live.turn = 0;
+      document.body.style.cssText = "";
+      var cv = $("preview-canvas"), hud = $("hud-canvas");
+      if (video) video.style.transform = "";
+      if (cv) cv.style.transform = "";
+      if (hud) hud.style.transform = "";
+    }
     window.removeEventListener("deviceorientation", onOrient, true);
     document.removeEventListener("visibilitychange", resumeCam);
     window.removeEventListener("focus", resumeCam);
@@ -158,8 +166,12 @@
     if (want === live.turn) return;
     live.turn = want;
     var b = document.body;
+    var video = $("cam-video"), cv = $("preview-canvas"), hud = $("hud-canvas");
     if (!want) {
       b.style.cssText = "";
+      if (video) video.style.transform = "";
+      if (cv) cv.style.transform = "";
+      if (hud) hud.style.transform = "";
     } else {
       b.style.position = "fixed";
       b.style.left = "50%"; b.style.top = "50%";
@@ -169,9 +181,11 @@
       // ⚠ rotate(+TURN) 不是 -TURN：CSS 正角顺时针，只有 +TURN 把底边送到
       //    roll=+90 时该在的那一侧（-TURN 会整整差 180°，原版实测过）。
       b.style.transform = "translate(-50%,-50%) rotate(" + want + "deg)";
-      // 世界层（video+canvas）反着转回去，抵消 body 这一下
-      var video = $("cam-video");
-      if (video) video.style.transform = "translate(-50%,-50%) rotate(" + (-want) + "deg)";
+      // 世界层（video + preview-canvas + hud-canvas）反着转回去，抵消 body 这一下
+      var rev = "rotate(" + (-want) + "deg)";
+      if (video) video.style.transform = "translate(-50%,-50%) " + rev;
+      if (cv) cv.style.transform = rev;
+      if (hud) hud.style.transform = rev;
     }
     fit();
   }

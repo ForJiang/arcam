@@ -7,7 +7,7 @@
 ## 0. 硬规则
 
 - 原生 JS（ES2022，`<script type="module">`），零框架、零 CDN、零构建；`docs/` 目录
-  整体即 Pages 发布物（Pages 只支持 / 或 /docs，故站点文件与 SPEC 文档同放 docs/）（仓库 Settings → Pages → branch main /site）。
+  整体即 Pages 发布物（Pages 只支持 / 或 /docs，故站点文件与 SPEC 文档同放 docs/）（仓库 Settings → Pages → branch main /docs）。
 - 数值口径与 Python 逐字一致：`jsRound = (v) => Math.floor(v + 0.5)`（JS Math.round
   本身就是半向 +∞，正好等于 Python 的 js_round）；角度公开 API 用度；坐标 Y 上/Z 朝
   观察者/画布 v 向下。**禁止 `toFixed` 之外的任何取整捷径**（scene.json 的

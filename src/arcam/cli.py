@@ -779,7 +779,7 @@ Exit codes: 0 ok, 1 runtime failure (missing file / bad input / bad track),
     g.add_argument("--no-light", action="store_true",
                    help=_h("关掉采光（bakeLit 原样返回立绘）",
                            "Disable light sampling (bakeLit returns the char as-is)"))
-    g.add_argument("--shadow-az", type=float, default=None, metavar=_h("度", "DEG"),
+    g.add_argument("--shadow-az", type=_finite, default=None, metavar=_h("度", "DEG"),
                    help=_h("阴影方位角（度，斜射拖偏）",
                            "Shadow azimuth in degrees"))
     g.add_argument("--shadow-opacity", type=_nonneg, default=None, metavar=_h("倍", "X"),
@@ -1134,7 +1134,7 @@ def cmd_render(args) -> int:
         # compose_shot 内部会再合并一次：这里把 effective 值全量显式喂进去，
         # 两遍结果逐位一致（E3 在显式 d/x 存在时被覆盖），scene.json 记的
         # 也就是这一遍实际落位用的值
-        kw.update(depth=depth, env_overrides={
+        kw.update(depth=depth, env=env, env_overrides={
             'h': cam_eff.height_m, 'pitch': cam_eff.pitch_deg,
             'roll': cam_eff.roll_deg, 'd': subj_eff.distance_m,
             'x': subj_eff.lateral_m})
@@ -1517,11 +1517,16 @@ def cmd_watch(args) -> int:
     watched = [photo_p, char_p]
     note: list = []
     ok = True
+    char_cache: list = [None, None]  # (sig, char01) — 只改照片时不重解立绘 PNG
 
     def run_once(reason: str) -> bool:
         t0 = time.perf_counter()
         try:
-            char01 = image_to_rgba01(char_p)
+            csig = _sig_of([char_p])
+            if char_cache[0] != csig or char_cache[1] is None:
+                char_cache[1] = image_to_rgba01(char_p)
+                char_cache[0] = csig
+            char01 = char_cache[1]
             note.clear()
             _render_one(args, photo_p, char01, out, note)
             ms = (time.perf_counter() - t0) * 1000.0
@@ -1675,17 +1680,31 @@ def cmd_multi(args) -> int:
         kw = _compose_kw(eff_args)
         # 立绘层路径：src=None → 只出立绘+阴影的透明层（同裁切框）
         layer, rect = compose_char_layer(char01, subj, cam, **kw)
-        layers.append((layer, rect, char_p.name))
+        layers.append((layer, rect, char_p.name, bool(eff_args.tone)))
         print(_h(f"  层 {i + 1}/{len(args.chars)}：{char_p.name}"
                  + (f"（spec：{spec_text}）" if spec_text else ""),
                  f"  Layer {i + 1}/{len(args.chars)}: {char_p.name}"
                  + (f" (spec: {spec_text})" if spec_text else "")))
 
     # 顺序 source-over：后画的盖先画的（与逐一合成等价）。每层按自己的裁切框
-    # 偏移贴回整幅——满幅时偏移为 0，行为与逐位相同
+    # 偏移贴回整幅——满幅时偏移为 0，行为与逐位相同；开启 --tone / spec tone=true
+    # 时按同一裁切框截取当前背景传给 tone_matched_layer（F-03）
     out_img = base
-    for layer, rect, _name in layers:
-        out_img = _paste_layer(out_img, layer, rect)
+    for layer, rect, _name, use_tone in layers:
+        if use_tone:
+            from arcam.tone import tone_matched_layer
+            layer_f = layer.astype(np.float64) / 255.0
+            lh, lw = layer_f.shape[:2]
+            ox, oy = js_round(rect.x), js_round(rect.y)
+            bg_crop = np.zeros((lh, lw, 3), dtype=np.float64)
+            x0, y0 = max(0, ox), max(0, oy)
+            x1, y1 = min(width, ox + lw), min(height, oy + lh)
+            if x1 > x0 and y1 > y0:
+                bg_crop[y0 - oy:y1 - oy, x0 - ox:x1 - ox] = out_img[y0:y1, x0:x1]
+            matched = tone_matched_layer(layer_f, bg_crop)
+            out_img = _paste_layer(out_img, matched if matched is not None else layer_f, rect)
+        else:
+            out_img = _paste_layer(out_img, layer, rect)
     img_u8 = _to_u8(out_img)
     out = Path(args.out)
     # 父目录由 save_png 自己建（video.save_png 入口同款）——这里不再重复 mkdir
@@ -1696,9 +1715,8 @@ def cmd_multi(args) -> int:
         # scene.json 记第一张的落位（多主体的配方格式原版没有，如实记主体一）
         char01 = image_to_rgba01(_need(args.chars[0], _h("立绘 1", "character 1")))
         cam, subj = _pose(args, width, height)
-        shot = compose_shot(src01, char01, subj, cam, with_char_layer=False,
-                             **_compose_kw(args))
-        save_scene(_scene_dict(args, char01, subj, cam, shot.rect,
+        rect = frame_rect(args.frame, width, height)
+        save_scene(_scene_dict(args, char01, subj, cam, rect,
                                _placement(char01, subj, cam, args),
                                char_name=Path(args.chars[0]).name),
                    Path(args.scene))
@@ -1838,7 +1856,11 @@ def cmd_contact_sheet(args) -> int:
         # 保证 --vary 与 --spec 两条字符串路径的枚举/数字口径永远一致
         return _coerce_placement_value(key, v, "--vary")
 
-    cells = []
+    from arcam.hud import _font
+    cell_w = max(80, int(args.cell_w))
+    label_h = 26
+    scaled = []
+    cell_h = 0
     for combo in combos:
         cam = base_cam
         subj = base_subj
@@ -1846,12 +1868,6 @@ def cmd_contact_sheet(args) -> int:
         compose_keys = ("frame", "mode", "size_pct", "char_scale",
                         "rot_basis", "shot", "edge_bar")
         for key, v in combo.items():
-            # 只有 compose 自己的键进 kw；h/feq/pitch/roll/hp/d/x 走下面的
-            # Camera/Subject 重建（它们是相机与人物位姿，不是 compose 开关）。
-            # combo 的键是 _PLACEMENT_KEYS 口径（frame），compose 形参叫
-            # frame_key——映射过去。曾写成 frame_key 当键：永远匹配不上
-            # --vary 的合法键 frame，值被整体丢弃、标签照打（frame 扫画幅
-            # 的格子全是同一张图；multi --spec frame 反而生效，两条路径不一致）
             if key in compose_keys:
                 kw["frame_key" if key == "frame" else key] = _coerce(key, v)
             if key == "h":
@@ -1874,22 +1890,11 @@ def cmd_contact_sheet(args) -> int:
                 subj = Subject(subj.height_m, subj.distance_m, float(v))
         shot = compose_shot(src01, char01, subj, cam, with_char_layer=False, **kw)
         img = _to_u8(shot.shot)
-        label = "  ".join(f"{k}={v}" for k, v in combo.items())
-        cells.append((img, label))
-
-    # 拼图：等比缩到 cell_w，标签条 26px
-    from arcam.hud import _font
-    cell_w = max(80, int(args.cell_w))
-    label_h = 26
-    scaled = []
-    cell_h = 0
-    for img, label in cells:
         h, w = img.shape[:2]
         cw = cell_w
-        # 单元格高按画幅等比：取整走 js_round（项目统一口径，不用内置 round 的
-        # 银行家舍入——平分时两者结论不同）
         ch = max(1, js_round(h * (cw / w)))
         im = Image.fromarray(img, "RGB").resize((cw, ch), Image.BILINEAR)
+        label = "  ".join(f"{k}={v}" for k, v in combo.items())
         scaled.append((im, label))
         cell_h = max(cell_h, ch)
     cols = args.cols if args.cols > 0 else int(np.ceil(np.sqrt(len(scaled))))
@@ -1908,8 +1913,8 @@ def cmd_contact_sheet(args) -> int:
     if out.parent and not out.parent.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out, format="PNG")
-    print(_h(f"对比网格 {out}（{len(cells)} 格 × {cell_w}px，{cols} 列 {rows} 行）",
-             f"Contact sheet {out} ({len(cells)} cells × {cell_w}px, "
+    print(_h(f"对比网格 {out}（{len(scaled)} 格 × {cell_w}px，{cols} 列 {rows} 行）",
+             f"Contact sheet {out} ({len(scaled)} cells × {cell_w}px, "
              f"{cols} columns × {rows} rows)"))
     for i, (_im, label) in enumerate(scaled, 1):
         print(f"  [{i}] {label}")
@@ -1982,7 +1987,7 @@ def cmd_batch(args) -> int:
                 cam, subj, _notes = _merge_env(cam, subj, _env_overrides(args), env,
                                                depth=depth, mode=args.mode,
                                                shot=args.shot)
-                kw_eff = dict(kw, depth=depth, env_overrides={
+                kw_eff = dict(kw, depth=depth, env=env, env_overrides={
                     'h': cam.height_m, 'pitch': cam.pitch_deg,
                     'roll': cam.roll_deg, 'd': subj.distance_m,
                     'x': subj.lateral_m})

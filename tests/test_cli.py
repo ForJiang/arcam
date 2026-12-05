@@ -1088,6 +1088,37 @@ def test_multi_scene_records_first_char(tmp_path, photo, char):
     assert data["camera"]["pitchDeg"] == 12.0
 
 
+def test_multi_tone_flag_and_spec_take_effect(tmp_path):
+    """multi --tone 与 --spec tone=true 在满幅/非满幅下均真实触发色调匹配（F-03）。"""
+    # 大尺寸 + 深暗照片 + 高饱和亮立绘：确保 n>=500 且 bn>=500 过自守卫
+    bg = np.full((240, 320, 3), 25, dtype=np.uint8)
+    char = np.zeros((160, 120, 4), dtype=np.uint8)
+    char[:, :, :3] = (240, 210, 180)
+    char[:, :, 3] = 255
+    p_bg = tmp_path / "bg.png"
+    p_ch = tmp_path / "ch.png"
+    Image.fromarray(bg, "RGB").save(p_bg)
+    Image.fromarray(char, "RGBA").save(p_ch)
+
+    plain = tmp_path / "plain.png"
+    toned = tmp_path / "toned.png"
+    toned_spec = tmp_path / "toned_45.png"
+    plain_45 = tmp_path / "plain_45.png"
+    assert main(["multi", str(p_bg), str(p_ch), "-o", str(plain)]) == 0
+    assert main(["multi", str(p_bg), str(p_ch), "-o", str(toned), "--tone"]) == 0
+    assert main(["multi", str(p_bg), str(p_ch), "-o", str(plain_45),
+                 "--frame", "4:5"]) == 0
+    assert main(["multi", str(p_bg), str(p_ch), str(p_ch), "-o", str(toned_spec),
+                 "--frame", "4:5", "--spec", "x=0.8;tone=true"]) == 0
+    a = np.asarray(Image.open(plain).convert("RGB")).astype(int)
+    b = np.asarray(Image.open(toned).convert("RGB")).astype(int)
+    assert int((np.abs(a - b).sum(2) > 4).sum()) > 100, "multi --tone 未生效"
+    a45 = np.asarray(Image.open(plain_45).convert("RGB")).astype(int)
+    b45 = np.asarray(Image.open(toned_spec).convert("RGB")).astype(int)
+    assert a45.shape == b45.shape
+    assert int((np.abs(a45 - b45).sum(2) > 4).sum()) > 100, "multi --spec tone=true 在 4:5 下未生效"
+
+
 def test_multi_non_full_frame(tmp_path, photo, char):
     """非满幅画幅：每层的尺寸是**裁切后**的 off 画布，必须按 R.x/R.y 贴回整幅。
 

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 ForJiang
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // HUD 取景装饰层 —— index.html:1746-1972 的浏览器侧移植（FEATURE-SPEC §2）。
 // 几何与 Python 侧 arcam/hud.py 同源（focal/project 公式逐字对译
 // index.html:1043-1057），供 webui 预览浮层实时绘制；出图不带 HUD。
@@ -248,7 +248,7 @@ window.arcamHud = (function () {
     ctx.restore();
   }
 
-  // ── compositionHints（index.html:1890-1937，11 条全并列）─────────
+  // ── compositionHints（index.html:1890-1937，8 条全并列）──────────
   // SHOTS 从 arcam-core.js import（单一来源；webui 版没有 core，那份自带一份）
 
   // 提示文案走语言表 hints.*（中文列与 Python hud.py composition_hints 的现文案
